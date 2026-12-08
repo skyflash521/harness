@@ -85,8 +85,7 @@ report() { printf 'LOG=%s\nOUTCOME=%s %s\n' "$1" "$2" "$3"; }
 
 # wall-cap に達した回の codex を止める。ジョブIDはログのファイル名がそのまま持つ。companion の
 # cancel はターンの中断・プロセスツリーの終了・記録の終局を順に行うが、**中断に失敗しても続行して
-# 正常終了する**ので、応答の turnInterrupted で区別する。応答しない app-server を待ち続けると
-# WALL_CAP の保証そのものが消えるため、待ちには上限を置く。
+# 正常終了する**ので、応答の turnInterrupted で区別する。
 CANCEL_WAIT_SECS=60
 cancel_job() {
   local lg="$1" id out rc runner

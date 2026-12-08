@@ -377,7 +377,6 @@ def _record_path(root, data):
 
 
 def _prune_records(directory):
-    """置き場に溜まった古い控えを捨てる。"""
     threshold = time.time() - RECORD_MAX_AGE
     try:
         entries = list(directory.iterdir())
@@ -394,7 +393,7 @@ def _prune_records(directory):
 def _record_head(root, data):
     """通した commit が作るコミットの親になる sha を控える。amend の対象の見分けに使う。
 
-    コミットがまだ無ければ空を控える。git が答えられなかったときも空になるが、空の控えで許すのは
+    コミットがまだ無ければ空を控える。git が答えられなかったときも空になるが、空の記録で許すのは
     親を持たない HEAD の amend だけなので、安全側へ落ちる。
     """
     path = _record_path(root, data)
@@ -412,7 +411,7 @@ def _record_head(root, data):
 def _head_is_own(root, data):
     """HEAD がこの発行元自身の作ったコミットか。git が答えられなければ None。
 
-    控えが無い(この発行でまだコミットしていない)ときは False。控えと一致するのは、控えた時点の
+    記録が無い(この発行でまだコミットしていない)ときは False。記録と一致するのは、控えた時点の
     HEAD をただ1つの親に持つコミットだけで、その後に誰かが積んだコミットは一致しない。
     """
     path = _record_path(root, data)

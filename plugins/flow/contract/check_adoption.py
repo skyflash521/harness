@@ -273,7 +273,7 @@ def check(root, host="claude", tier=TIER_DEV, codex_verified=None):
 
 
 def arguments(argv):
-    """コマンドライン引数を (host, tier, codex_verified, ルートの並び) に分ける。不正なら ValueError。"""
+    """コマンドライン引数を (host, tier, codex_verified, ルートの列) に分ける。不正なら ValueError。"""
     options = {"--host": "claude", "--tier": TIER_DEV, "--codex-verified": None}
     choices = {"--host": ("claude", "codex"), "--tier": TIERS}
     while argv[:1] and argv[0] in options:

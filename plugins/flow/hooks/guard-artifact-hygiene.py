@@ -336,7 +336,7 @@ def _after_text(tool_name, tool_input, before_text):
 
 
 def _changed_lines(before_text, after_text):
-    """変更が及んだ行を変更後の並びで返す。無変更の既存行は前後に同数あり差に残らない。"""
+    """変更が及んだ行を変更後の順序で返す。無変更の既存行は前後に同数あり差に残らない。"""
     remaining = Counter(after_text.splitlines()) - Counter(before_text.splitlines())
     lines = []
     for line in after_text.splitlines():

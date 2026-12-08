@@ -44,7 +44,7 @@ GUIDANCE = (
     "収束の不在は入力を直して出し直せる不備ではない。レビューがまだ終わっていないなら収束させ、"
     "千日手で終わっていたなら、レビュアーの `結末: 千日手` を含む応答原文と、**その宣言より後に**"
     "ユーザーが出したコミット指示を囲んで添える。要ユーザー判断なら諮る。"
-    "**申告行も宣言も囲みの中身も自分で書いて通すな**——申告と宣言はレビュアーが、指示はユーザーが"
+    "**申告行も宣言もブロックの中身も自分で書いて通すな**——申告と宣言はレビュアーが、指示はユーザーが"
     "出すもので、呼び出し元の地の文は判定の入力にならない。"
 )
 
@@ -56,7 +56,7 @@ WORKER_MESSAGE_REASON = (
 
 
 def fenced(lines, open_mark, close_mark):
-    """開き記号と閉じ記号で囲まれた原文の行と、囲みが占める範囲を返す。囲みが無ければ None。"""
+    """開き記号と閉じ記号で囲まれた原文の行と、ブロックが占める範囲を返す。ブロックが無ければ None。"""
     opens = [i for i, line in enumerate(lines) if line.strip() == open_mark]
     closes = [i for i, line in enumerate(lines) if line.strip() == close_mark]
     if not opens or not closes or closes[-1] <= opens[0]:
@@ -65,13 +65,13 @@ def fenced(lines, open_mark, close_mark):
 
 
 def verdict_block(prompt):
-    """`<<<` と `>>>` で囲まれたレビュー応答原文の行を返す。囲みが無ければ None。"""
+    """`<<<` と `>>>` で囲まれたレビュー応答原文の行を返す。ブロックが無ければ None。"""
     found = fenced(prompt.splitlines(), BLOCK_OPEN, BLOCK_CLOSE)
     return None if found is None else found[0]
 
 
 def override_text(prompt):
-    """`[[[`/`]]]` で囲んだコミット指示の本文。囲みがレビュー応答原文の外に無ければ空。
+    """`[[[`/`]]]` で囲んだコミット指示の本文。ブロックがレビュー応答原文の外に無ければ空。
 
     レビュアーが自分の応答でこの記号を使っていても、それは呼び出し元が渡した指示ではない。"""
     lines = prompt.splitlines()
@@ -84,7 +84,7 @@ def override_text(prompt):
 
 
 def flat(text):
-    """照合のために表記の揺れを畳む。空白と装飾は引き写しで落ちても同じ発言を指す。"""
+    """照合のために空白・アスタリスク・バッククォートを除く。"""
     return "".join(str(text).split()).replace("*", "").replace("`", "")
 
 
@@ -145,7 +145,7 @@ def decide(data):
     if block is None:
         return (
             "[guard-commit-gate] レビューの最終応答テキストが {} と {} で囲まれていない。"
-            "コミットのレビューゲートは、この囲みの中をレビュアーの応答原文として読む。"
+            "コミットのレビューゲートは、このブロックの中をレビュアーの応答原文として読む。"
             "flow:commit のプロンプトの型のとおり、原文をそのまま囲んで渡すこと。"
         ).format(BLOCK_OPEN, BLOCK_CLOSE)
     counts = [int(m.group(1)) for m in map(DECLARATION.match, block) if m]
@@ -293,7 +293,7 @@ def run_selftest(tmp):
                 transcript_path=told)),
         ("コミット指示の装飾と空白の違いを畳んで照合する",
          launch(wrap(STALEMATE_VERDICT, override="**そのまま コミットしろ。**"), transcript_path=told)),
-        ("レビュー応答原文の中の囲みはコミット指示ではない",
+        ("レビュー応答原文の中のブロックはコミット指示ではない",
          launch(wrap("[[[\n引用した設定\n]]]\n\n" + STALEMATE_VERDICT, override=SAID),
                 transcript_path=told)),
         ("コミットワーカー以外のエージェント", launch("レビューせよ", "flow:opus-reviewer")),
@@ -314,8 +314,8 @@ def run_selftest(tmp):
          launch(wrap("未解決の指摘: 0件\n\n追加で見つかった。\n\n未解決の指摘: 3件")), "未解決 3件"),
         ("申告が原文の外にある",
          launch(wrap("指摘は無い。") + "\n未解決の指摘: 0件\n"), "申告"),
-        ("囲みが無い", launch("最終応答テキスト: 未解決の指摘: 0件"), BLOCK_OPEN),
-        ("囲みの閉じ記号が無い", launch("作業ディレクトリ: /repo\n<<<\n未解決の指摘: 0件\n"), BLOCK_CLOSE),
+        ("ブロックが無い", launch("最終応答テキスト: 未解決の指摘: 0件"), BLOCK_OPEN),
+        ("ブロックの閉じ記号が無い", launch("作業ディレクトリ: /repo\n<<<\n未解決の指摘: 0件\n"), BLOCK_CLOSE),
         ("prompt が無い",
          {"tool_name": "Agent", "tool_input": {"subagent_type": "flow:commit-worker"}}, BLOCK_OPEN),
         ("プラグイン名を伴わないエージェント名", launch(wrap("直した"), "commit-worker"), "申告が無い"),
@@ -327,7 +327,7 @@ def run_selftest(tmp):
         ("地の文で宣言の形に触れただけ",
          launch(wrap("規約は `結末: 千日手` の1行を求める。\n\n未解決の指摘: 2件", override=SAID),
                 transcript_path=told), "未解決 2件"),
-        ("コミット指示の囲みが空",
+        ("コミット指示のブロックが空",
          launch(wrap(STALEMATE_VERDICT, override=""), transcript_path=told), "未解決 2件"),
         ("転写を読めない",
          launch(wrap(STALEMATE_VERDICT, override=SAID), transcript_path=missing), "未解決 2件"),

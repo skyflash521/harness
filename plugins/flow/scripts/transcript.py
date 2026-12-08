@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """フックが import する、セッションの転写の読み取りの共有モジュール。
 
-ハーネスが差し込んだ囲み(`<system-reminder>` 等)・文脈が尽きたときの圧縮要約・サブエージェントの
+ハーネスが差し込んだ注入文(`<system-reminder>` 等)・文脈が尽きたときの圧縮要約・サブエージェントの
 発言は、ユーザーの発言に数えない。前2つはユーザーが書いたものではなく——とくに圧縮要約は作業した
 本人が書いたものである——後者はこのセッションの手番ではない。
 
@@ -29,7 +29,7 @@ def text_blocks(content):
 
 
 def spoken(blocks):
-    """ハーネスが差し込んだ囲みを落として、人が書いた・エージェントが書いた本文だけを返す。"""
+    """ハーネスが差し込んだ注入文を落として、人が書いた・エージェントが書いた本文だけを返す。"""
     kept = []
     for text in blocks:
         if not text or text.lstrip().startswith(SKIP_PREFIXES):
@@ -184,7 +184,7 @@ def latest_instruction(rows):
 def instructions_after(rows, pattern, wanted):
     """サブエージェントの応答の末尾の宣言が wanted だった後の、ユーザー発言の本文。無ければ空。
 
-    応答はハーネスが `<agent-message …>` を含む囲みに入れて親の転写へ挿す。道具の結果は見ない。
+    応答はハーネスが親の転写へメタ行として挿し、その本文は `<agent-message` を含む。道具の結果は見ない。
     宣言が複数あるときは末尾のものを採る。"""
     found = None
     for index, row in enumerate(rows):
@@ -282,7 +282,7 @@ def selftest():
         return {"type": "assistant", "isSidechain": sidechain,
                 "message": {"role": "assistant", "content": content}}
 
-    check("ハーネスの囲みは発言に数えない",
+    check("ハーネスの注入文は発言に数えない",
           said_by_user(user("<system-reminder>これは注入</system-reminder>")), False)
     check("圧縮要約は発言に数えない", said_by_user(summary("Summary: レビューを回す")), False)
     check("割り込みの発言を数える", said_by_user(queued("ついでに README も直して")), True)
@@ -308,7 +308,7 @@ def selftest():
           "新しい指示")
     check("割り込みの本文も返す",
           latest_instruction([user("古い指示"), queued("あとで直して")]), "あとで直して")
-    check("ハーネスの囲みは本文に数えない",
+    check("ハーネスの注入文は本文に数えない",
           latest_instruction([user("指示"), user("<system-reminder>注入</system-reminder>")]),
           "指示")
     check("発言が無ければ None", latest_instruction([assistant(tool="Bash")]), None)
@@ -336,7 +336,7 @@ def selftest():
                              mark, "千日手"), [])
     check("道具の結果にある印は起点にならない",
           instructions_after([result("結末:千日手"), user("後の指示")], mark, "千日手"), [])
-    check("応答の囲みが無いメタ行の印は起点にならない",
+    check("応答のタグが無いメタ行の印は起点にならない",
           instructions_after([user("結末:千日手", meta=True), user("後の指示")], mark, "千日手"), [])
     check("宣言が継続なら起点にならない",
           instructions_after([handback("結末:継続"), user("後の指示")], mark, "千日手"), [])
