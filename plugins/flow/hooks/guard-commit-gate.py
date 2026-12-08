@@ -56,7 +56,7 @@ WORKER_MESSAGE_REASON = (
 
 
 def fenced(lines, open_mark, close_mark):
-    """開きと閉じで囲まれた原文の行と、囲みが占める範囲を返す。囲みが無ければ None。"""
+    """開き記号と閉じ記号で囲まれた原文の行と、囲みが占める範囲を返す。囲みが無ければ None。"""
     opens = [i for i, line in enumerate(lines) if line.strip() == open_mark]
     closes = [i for i, line in enumerate(lines) if line.strip() == close_mark]
     if not opens or not closes or closes[-1] <= opens[0]:
@@ -315,7 +315,7 @@ def run_selftest(tmp):
         ("申告が原文の外にある",
          launch(wrap("指摘は無い。") + "\n未解決の指摘: 0件\n"), "申告"),
         ("囲みが無い", launch("最終応答テキスト: 未解決の指摘: 0件"), BLOCK_OPEN),
-        ("閉じの囲みが無い", launch("作業ディレクトリ: /repo\n<<<\n未解決の指摘: 0件\n"), BLOCK_CLOSE),
+        ("囲みの閉じ記号が無い", launch("作業ディレクトリ: /repo\n<<<\n未解決の指摘: 0件\n"), BLOCK_CLOSE),
         ("prompt が無い",
          {"tool_name": "Agent", "tool_input": {"subagent_type": "flow:commit-worker"}}, BLOCK_OPEN),
         ("プラグイン名を伴わないエージェント名", launch(wrap("直した"), "commit-worker"), "申告が無い"),
