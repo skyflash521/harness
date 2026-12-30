@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Bash と PowerShell の PreToolUse フック。Claude Code 専用で、deny ではなく ask を返す。
 
-flow プラグインの公開審査を通った、harness リポジトリのイシューへの投稿には何も返さない。審査を通ったかは
-flow の審査ゲートが答える。flow が無い・答えが得られないときは ask を返す。
+flow プラグインの審査ゲートが通す、harness リポジトリのイシューへの投稿には何も返さない。通すかは
+そのゲートが答える。flow が無い・答えが得られないときは ask を返す。
 
 使い方: Bash・PowerShell の PreToolUse フックとして登録する。--selftest で自己テスト。
 """

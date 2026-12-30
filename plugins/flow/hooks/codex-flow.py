@@ -210,7 +210,8 @@ def cli_reason(command):
 
 
 def issue_reason(command, cwd):
-    if not hook("guard-harness-issue").posts_to_harness(command, cwd):
+    gate = hook("guard-harness-issue")
+    if gate.WORKING_MARK.fullmatch(command.strip()) or not gate.posts_to_harness(command, cwd):
         return None
     return (f"harness リポジトリのイシューへ投稿できるのは {(ROOT / 'scripts' / 'codex_issue.py').as_posix()} だけである。"
             "flow:harness-issue スキルの手順に従い、同スクリプトで審査と投稿を行う。")
@@ -439,6 +440,7 @@ def selftest():
     if flow_entrypoint("python3 scripts/codex_issue.py < request.json") != "base":
         failures.append("イシューの投稿の入口に基本条項を求めない")
     for command, denied in (("gh issue create --repo skyflash521/harness --title a --body b", True),
+                            ("gh issue edit 3 --repo skyflash521/harness --add-assignee '@me'", False),
                             ("gh issue list --repo skyflash521/harness", False)):
         answer = decide({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(ROOT),
                          "tool_input": {"command": command}})

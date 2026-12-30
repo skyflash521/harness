@@ -4,9 +4,10 @@
 通すのは、投稿するコマンドの全文が審査専用エージェントへの依頼の `<<<` と `>>>` の間に在り、その
 エージェントの応答の末尾の申告が `未解決の指摘: 0件` のときだけである。依頼と応答は、ハーネスが
 記録した転写から読む。別の審査専用エージェントが同じコマンドへ非0を申告していれば通さない。
+対応中を示す担当者の付け外しだけは、審査を求めずに通す。
 
 使い方: Bash・PowerShell の PreToolUse フックとして登録する。--selftest で自己テスト。
---reviewed を付けると、同じ標準入力が審査を通った投稿のときだけ標準出力へ reviewed と書く。guard の
+--reviewed を付けると、同じ標準入力がこのフックの通す投稿のときだけ標準出力へ reviewed と書く。guard の
 guard-gh-write.py が、確認を省いてよいかをこの形で尋ねる。
 codex-flow.py と codex_issue.py は、宛先の判定とコマンドの検査を import して使う。
 """
@@ -55,6 +56,7 @@ API_ISSUE = re.compile(r".*\brepos/(\S+?)/issues(?:[/?].*)?|/?\$[^/]+(?:/(?:issu
 SUBSTITUTION = re.compile(r"\$\((.*)\)", re.S)
 REMOTE_NAME = re.compile(r"([^/:\\]+/[^/\\]+?)(?:\.git)?/?$")
 ISSUE_MUTATION = re.compile(r"\bmutation\b.*(?:Issue|addComment|Labels)|\bquery=[$@]|--input\b", re.S)
+WORKING_MARK = re.compile(rf"gh issue edit \d+ --repo {re.escape(REPO)} --(?:add|remove)-assignee '@me'")
 BLOCK = re.compile(r"^<<<\n(.*?)\n>>>[ \t]*$", re.M | re.S)
 
 RULES = (
@@ -330,6 +332,8 @@ def decide(data):
     if found is None:
         return None
     command, cwd = found
+    if WORKING_MARK.fullmatch(command.strip()):
+        return None
     if data["tool_name"] == "PowerShell":
         reason = "投稿は Bash ツールで実行する。"
     else:
@@ -361,6 +365,8 @@ CREATE = (f"gh issue create --repo {REPO} --label bug --title 'flow: 止まら�
           f"--body '## 起きたこと\n\n`it'\\''s` を \"止めない\" $(x)\n\n{CLAUDE_CREDIT}'")
 CLOSE = (f"gh issue close 3 --repo {REPO} --reason 'not planned' "
          f"--comment '述べたとおりの動作である\n\n{CLAUDE_CREDIT}'")
+
+MARK = f"gh issue edit 3 --repo {REPO} --add-assignee '@me'"
 
 
 def shell(command, cwd, tool="Bash", transcript_path=None):
@@ -719,6 +725,10 @@ def run_selftest(tmp):
         ("審査した投稿を通す", shell(CREATE, adopter, transcript_path=str(path)), None),
         ("転写を読めない", shell(CREATE, adopter), "転写を読めず"),
         ("PowerShell からの投稿", shell(CREATE, adopter, "PowerShell", str(path)), "Bash ツール"),
+        ("担当者を付ける", shell(MARK, adopter), None),
+        ("担当者を外す", shell(MARK.replace("--add", "--remove"), adopter), None),
+        ("担当者と一緒にラベルを変える", shell(MARK + " --add-label bug", adopter), "--add-assignee は使えない"),
+        ("担当者の付け外しに別の投稿を続ける", shell(MARK + " && " + CLOSE, adopter), "単独"),
         ("別のツール", shell(CREATE, adopter, "Write"), None),
         ("辞書でない入力", [], None),
         ("command が文字列でない", {"tool_name": "Bash", "tool_input": {"command": 1}}, None),
@@ -735,6 +745,7 @@ def run_selftest(tmp):
     for label, data, expected in (
         ("審査した投稿かへの答え", shell(CREATE, adopter, transcript_path=str(path)), "reviewed"),
         ("審査していない投稿かへの答え", shell(CREATE, adopter), ""),
+        ("担当者の付け外しかへの答え", shell(MARK, adopter), "reviewed"),
         ("投稿でないコマンドかへの答え", shell("gh issue list", adopter, transcript_path=str(path)), ""),
     ):
         check(label, launched(data, "--reviewed").strip(), expected)
