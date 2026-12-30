@@ -8,7 +8,7 @@
 使い方: Bash・PowerShell の PreToolUse フックとして登録する。--selftest で自己テスト。
 --reviewed を付けると、同じ標準入力がこのフックの通す投稿か、決まった形の Status の変更のときだけ標準出力へ
 reviewed と書く。guard の guard-gh-write.py が、確認を省いてよいかをこの形で尋ねる。
-codex-flow.py と codex_issue.py は、宛先の判定とコマンドの検査を import して使う。
+codex-flow.py と issue_post.py は、宛先の判定とコマンドの検査を import して使う。
 """
 import importlib.util
 import json

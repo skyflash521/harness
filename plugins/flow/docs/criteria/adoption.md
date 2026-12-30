@@ -80,6 +80,8 @@ Codex ではイベントの `cwd` である。ルートそのものを親ディ�
 - codex 系スキルを使う場合は Node.js・Codex CLI・Codex プラグインの導入が別途必要。セットアップ
   未完了は実行時に検知して報告する機構を codex 系スキルが持つ。
 - `flow:harness-issue` を使う場合は、GitHub CLI と、`gh auth login` による GitHub へのログインが別途必要。
+  Claude Code で審査役を Codex にする場合は、Codex CLI も別途必要になる。サンドボックスを使うなら、
+  `sandbox.excludedCommands` に `python3 "*issue_post.py"*` を加える。
 - Codex CLI 上で flow を使う場合は、Claude Code CLI も別途必要になる。加えて Codex の設定(`config.toml`)に
   次の2つを加える。
   - `sandbox_workspace_write.network_access = true`。

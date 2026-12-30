@@ -49,10 +49,21 @@ gh issue close 12 --repo skyflash521/harness --reason 'not planned' --comment '<
 
 ## 手順3: 審査を通して投稿する
 
-### Claude Code 上で実行するとき
+**審査役は[レビュアーの選定](../review-loop-judgement/SKILL.md#レビュアーの選定どのループを使うか)と同じ規定で決める。** ユーザーが
+指定したレビュアーは審査役の指定を兼ね、指定が無ければ実行元ごとの既定を使う。選んだ審査役で回せない
+ときに代替しないことも同じである。経路は審査役と実行元で決まる。
 
-1. `Agent` ツールで `subagent_type: "flow:publication-reviewer"` を起動する。同期実行・`name`・`model` の
-   扱いは[レビュー起動の共通契約](../review-loop-subagent/SKILL.md#ラウンド1新規起動)と同じにする。
+| 審査役 | Claude Code 上 | Codex 上 |
+|---|---|---|
+| Codex | [スクリプト](#スクリプトで審査するとき) | [スクリプト](#スクリプトで審査するとき) |
+| Opus・Fable | [エージェント](#エージェントで審査するとき) | [スクリプト](#スクリプトで審査するとき) |
+
+### エージェントで審査するとき
+
+1. `Agent` ツールで `subagent_type: "flow:publication-reviewer"` を起動する。同期実行と `name` の扱いは
+   [レビュー起動の共通契約](../review-loop-subagent/SKILL.md#ラウンド1新規起動)と同じにする。`model` は、
+   審査役が Fable のときだけ `fable` を指定する。応答末尾の実行モデル表示名は、選んだ審査役のモデルと
+   照合する。違っていれば、0件の申告でも[失敗](../review-loop-subagent/SKILL.md#失敗時の扱い)として扱い、投稿しない。
    `prompt` には次だけを書く。
    - [ハーネスのイシューの規約](../../docs/criteria/harness-issue.md)と
      [レビュー応答の規約](../../docs/criteria/review-response.md)の絶対パス。
@@ -66,10 +77,11 @@ gh issue close 12 --repo skyflash521/harness --reason 'not planned' --comment '<
 3. **末尾の申告が `未解決の指摘: 0件` になったら、審査を通ったコマンドを1文字も変えずに Bash で実行する。**
    審査を通っていないコマンドはフックが deny する。
 
-### Codex 上で実行するとき
+### スクリプトで審査するとき
 
-[codex_issue.py](../../scripts/codex_issue.py) が審査と投稿を一続きに行う。`gh` での直接の投稿はフックが
-deny する。呼び出し形・標準入力・終了コードは同スクリプトの冒頭に従う。
+[issue_post.py](../../scripts/issue_post.py) が審査と投稿を一続きに行う。`gh` での直接の投稿はフックが
+deny する。呼び出し形・標準入力・終了コードは同スクリプトの冒頭に従う。Claude Code 上では
+`run_in_background: true` の Bash で起動し、完了の通知を待つ。
 
 終了コード3なら、出力の指摘を1件ずつ自分で確かめ、直したコマンドか、直さない根拠を添えて実行し直す。
 

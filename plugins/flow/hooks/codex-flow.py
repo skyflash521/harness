@@ -60,7 +60,7 @@ def flow_entrypoint(command):
             if name in ("python", "python3", "py"):
                 if any(Path(value).name == "codex_commit.py" for value in args[1:]):
                     tiers.add("dev")
-                if any(Path(value).name == "codex_issue.py" for value in args[1:]):
+                if any(Path(value).name == "issue_post.py" for value in args[1:]):
                     tiers.add("base")
                 if len(args) > 4 and Path(args[1]).name == "run_capped.py" and args[3] == "--":
                     args = args[4:]
@@ -213,7 +213,7 @@ def issue_reason(command, cwd):
     gate = hook("guard-harness-issue")
     if not gate.posts_to_harness(command, cwd):
         return None
-    return (f"harness リポジトリのイシューへ投稿できるのは {(ROOT / 'scripts' / 'codex_issue.py').as_posix()} だけである。"
+    return (f"harness リポジトリのイシューへ投稿できるのは {(ROOT / 'scripts' / 'issue_post.py').as_posix()} だけである。"
             "flow:harness-issue スキルの手順に従い、同スクリプトで審査と投稿を行う。")
 
 
@@ -437,14 +437,14 @@ def selftest():
         failures.append("オプション値の後の正規 CLI を拒否する")
     if flow_entrypoint("echo pwsh -Command 'python3 scripts/codex_commit.py --help'"):
         failures.append("シェル名を出力するだけの命令を起動と誤認する")
-    if flow_entrypoint("python3 scripts/codex_issue.py < request.json") != "base":
+    if flow_entrypoint("python3 scripts/issue_post.py --reviewer opus < request.json") != "base":
         failures.append("イシューの投稿の入口に基本条項を求めない")
     for command, denied in (("gh issue create --repo skyflash521/harness --title a --body b", True),
                             (hook("guard-harness-issue").MARK, False),
                             ("gh issue list --repo skyflash521/harness", False)):
         answer = decide({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(ROOT),
                          "tool_input": {"command": command}})
-        if ("codex_issue.py" in json.dumps(answer)) != denied:
+        if ("issue_post.py" in json.dumps(answer)) != denied:
             failures.append(f"harness のイシューへの直接の投稿の判定が逆: {command}")
     def entry(script, matcher=None):
         group = {"hooks": [{"type": "command", "command": f'python3 "${{PLUGIN_ROOT}}/hooks/{script}"'}]}

@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Codex 上で harness リポジトリのイシューへ投稿する唯一の経路。審査を通ったコマンドだけを実行する。
+"""harness リポジトリのイシューへの投稿を、CLI の審査役に審査させ、通ったコマンドだけを実行する。
+
+Codex 上ではイシューへ投稿する唯一の経路である。Claude Code 上では、審査役が Codex のときに使う。
 
 呼び出し形(作業中のリポジトリのルートで実行する):
 
-    codex_issue.py
-    codex_issue.py --selftest
+    issue_post.py --reviewer <codex|opus|fable>
+    issue_post.py --selftest
 
 標準入力: UTF-8 の JSON オブジェクト {"command": "gh issue ...", "evidence": "事実の出所"}。
 - command: 投稿するコマンドの全文
 - evidence: 原因の箇所のファイルと行、再現に使った入力。前の審査の指摘のうち直さないものがあれば、
   その指摘と直さない根拠も書く
 
-審査は Claude Code CLI の opus が publication-reviewer の定義に従い、読み取り専用で行う。1回の時間上限は
-guard-idle-stop.py の WAIT_CAP_SECS が定める。
+審査役は publication-reviewer の定義に従い、読み取り専用で審査する。codex は Codex CLI、opus と fable は
+Claude Code CLI で動かす。1回の時間上限は guard-idle-stop.py の WAIT_CAP_SECS が定める。
 
 終了コード: 0 は投稿した。3 は検査か審査で拒否した(投稿していない)。1 は審査か gh の失敗、2 は引数の誤り。
 標準出力は JSON 1個(status と、理由・審査の応答・gh の出力のどれか)。
@@ -37,6 +39,8 @@ DEFINITION = ROOT / "agents" / "publication-reviewer.md"
 CRITERIA = ("harness-issue.md", "review-response.md")
 READ_TOOLS = ("Read", "Grep", "Glob")
 WRITE_TOOLS = ("Edit", "Write", "NotebookEdit", "Bash")
+CLAUDE_MODELS = ("opus", "fable")
+REVIEWERS = ("codex", *CLAUDE_MODELS)
 
 
 def load(folder, name):
@@ -110,27 +114,45 @@ def request(command, evidence, found):
     )
 
 
-def ask_reviewer(prompt, cwd):
-    """審査役の応答の JSON 文字列。起動できない・時間上限に達したときは RuntimeError。"""
-    program = shutil.which("claude")
+def ask_reviewer(prompt, cwd, reviewer):
+    """終了した審査役の CLI の CompletedProcess。起動できない・時間上限に達したときは RuntimeError。"""
+    name = "codex" if reviewer == "codex" else "claude"
+    program = shutil.which(name)
     if program is None:
-        raise RuntimeError("Claude Code CLI(claude)が無い")
+        raise RuntimeError(f"審査役の CLI({name})が無い")
+    if reviewer == "codex":
+        command = [program, "exec", "--json", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
+                   "--disable", "hooks", "-"]
+        prompt = DEFINITION.read_text(encoding="utf-8").split("\n---\n", 1)[1] + "\n" + prompt
+    else:
+        command = [program, "-p", "--safe-mode", "--model", reviewer, "--permission-mode", "dontAsk",
+                   "--tools", ",".join(READ_TOOLS), "--allowedTools", *READ_TOOLS, "--disallowedTools", *WRITE_TOOLS,
+                   "--output-format", "json", "--append-system-prompt-file", str(DEFINITION)]
     cap = load("hooks", "guard-idle-stop").WAIT_CAP_SECS
     try:
-        result = load("scripts", "review_process").run_review(
-            [program, "-p", "--safe-mode", "--model", "opus", "--permission-mode", "dontAsk",
-             "--tools", ",".join(READ_TOOLS), "--allowedTools", *READ_TOOLS, "--disallowedTools", *WRITE_TOOLS,
-             "--output-format", "json", "--append-system-prompt-file", str(DEFINITION)],
-            cwd=cwd, input_text=prompt, timeout=cap)
+        return load("scripts", "review_process").run_review(command, cwd=cwd, input_text=prompt, timeout=cap)
     except OSError as error:
         raise RuntimeError(f"審査役を起動できない: {error}") from error
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(f"審査が{cap}秒で終わらない") from error
-    return result.stdout or result.stderr
 
 
-def verdict(text):
-    """(審査の応答, 未解決の件数)。応答として使えなければ RuntimeError。"""
+def codex_review(text):
+    """Codex CLI の出力から審査の応答を取り出す。使えなければ RuntimeError。"""
+    try:
+        events = [json.loads(line) for line in text.splitlines() if line.strip()]
+        kinds = {event["type"] for event in events}
+        messages = [event["item"]["text"] for event in events
+                    if event["type"] == "item.completed" and event["item"]["type"] == "agent_message"]
+    except (json.JSONDecodeError, KeyError, TypeError) as error:
+        raise RuntimeError(f"審査の応答を読めない: {text.strip()}") from error
+    if kinds & {"turn.failed", "error"} or "turn.completed" not in kinds or not messages:
+        raise RuntimeError(f"審査が失敗した: {text.strip()}")
+    return messages[-1]
+
+
+def claude_review(text, reviewer):
+    """Claude Code CLI の出力から審査の応答を取り出す。使えなければ RuntimeError。"""
     try:
         answer = json.loads(text)
         usage = answer["modelUsage"]
@@ -140,8 +162,17 @@ def verdict(text):
         raise RuntimeError(f"審査の応答を読めない: {text.strip()}") from error
     if failed:
         raise RuntimeError(f"審査が失敗した: {review}")
-    if not model.startswith("claude-opus-"):
-        raise RuntimeError(f"審査したモデルが opus でない: {model}")
+    if not model.startswith(f"claude-{reviewer}-"):
+        raise RuntimeError(f"審査したモデルが {reviewer} でない: {model}")
+    return review
+
+
+def verdict(result, reviewer):
+    """(審査の応答, 未解決の件数)。応答として使えなければ RuntimeError。"""
+    text = result.stdout or result.stderr
+    if result.returncode != 0:
+        raise RuntimeError(f"審査役の CLI が終了コード{result.returncode}で失敗した: {text.strip()}")
+    review = codex_review(text) if reviewer == "codex" else claude_review(text, reviewer)
     count = load("hooks", "guard-commit-gate").declared_count(review)
     if count is None:
         raise RuntimeError(f"審査の応答に未解決件数の申告が無い: {review}")
@@ -173,14 +204,15 @@ def discard(folder):
     shutil.rmtree(folder, onerror=unlock)
 
 
-def submit(payload, cwd, collect=materials, review=ask_reviewer, publish=post):
+def submit(payload, cwd, reviewer, collect=materials, review=ask_reviewer, publish=post):
     """(終了コード, 結果)。"""
     if (not isinstance(payload, dict) or set(payload) != {"command", "evidence"}
             or not all(isinstance(value, str) and value.strip() for value in payload.values())):
         return 3, {"status": "refused", "reason": "標準入力は command・evidence の空でない文字列を持つ JSON オブジェクトを渡す"}
     gate = load("hooks", "guard-harness-issue")
     command = gate.normalized(payload["command"])
-    problem = gate.form_problem(command, gate.CODEX_CREDIT) or gate.leak_problem(command, cwd)
+    credit = gate.CLAUDE_CREDIT if os.environ.get("CLAUDECODE") else gate.CODEX_CREDIT
+    problem = gate.form_problem(command, credit) or gate.leak_problem(command, cwd)
     if problem is None and not gate.posts_to_harness(command, cwd):
         problem = f"宛先が {gate.REPO} でない。"
     if problem:
@@ -188,7 +220,7 @@ def submit(payload, cwd, collect=materials, review=ask_reviewer, publish=post):
     latest = Path(tempfile.gettempdir(), f"harness-latest-{uuid.uuid4().hex}")
     try:
         prompt = request(command, payload["evidence"], collect(command, cwd, gate.REPO, latest))
-        answer, count = verdict(review(prompt, cwd))
+        answer, count = verdict(review(prompt, cwd, reviewer), reviewer)
         if count:
             return 3, {"status": "refused", "review": answer}
         return 0, {"status": "posted", "output": publish(command, cwd)}
@@ -201,7 +233,7 @@ def submit(payload, cwd, collect=materials, review=ask_reviewer, publish=post):
 def main(argv):
     if argv == ["--selftest"]:
         return selftest()
-    if argv:
+    if len(argv) != 2 or argv[0] != "--reviewer" or argv[1] not in REVIEWERS:
         print(__doc__, file=sys.stderr)
         return 2
     try:
@@ -209,13 +241,14 @@ def main(argv):
     except (json.JSONDecodeError, UnicodeError) as error:
         code, result = 3, {"status": "refused", "reason": f"標準入力の JSON を読めない: {error}"}
     else:
-        code, result = submit(payload, Path.cwd())
+        code, result = submit(payload, Path.cwd(), argv[1])
     print(json.dumps(result, ensure_ascii=False))
     return code
 
 
 def selftest():
     failures = []
+    os.environ.pop("CLAUDECODE", None)
     credit = load("hooks", "guard-harness-issue").CODEX_CREDIT
     command = ("gh issue create --repo skyflash521/harness --label bug --title 'flow: 止まらない' "
                f"--body '本文\n\n{credit}'")
@@ -225,21 +258,31 @@ def selftest():
         return json.dumps({"is_error": False, "result": text, "modelUsage": {
             "claude-haiku-5": {"outputTokens": 1}, model: {"outputTokens": 9}}, **changes})
 
-    def run(given, reply, publish=lambda command, cwd: "https://example.com/1"):
+    def codex_answer(text, *extra):
+        return "\n".join(json.dumps(event) for event in (
+            {"type": "thread.started", "thread_id": "1"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "調べている。"}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": text}},
+            *(extra or ({"type": "turn.completed"},))))
+
+    def finished(text, returncode=0):
+        return subprocess.CompletedProcess([], returncode, text, "")
+
+    def run(given, reply, publish=lambda command, cwd: "https://example.com/1", reviewer="opus"):
         prompts, posted = [], []
 
-        def review(prompt, cwd):
+        def review(prompt, cwd, _):
             prompts.append(prompt)
             if isinstance(reply, Exception):
                 raise reply
-            return reply
+            return reply if isinstance(reply, subprocess.CompletedProcess) else finished(reply)
 
         def recorded(command, cwd):
             posted.append(command)
             return publish(command, cwd)
 
         with tempfile.TemporaryDirectory() as tmp:
-            code, result = submit(given, Path(tmp), lambda *_: [("ホスト名", "host-1")], review, recorded)
+            code, result = submit(given, Path(tmp), reviewer, lambda *_: [("ホスト名", "host-1")], review, recorded)
         return code, result, prompts, posted
 
     clean = answer("指摘は無い。\n\n未解決の指摘: 0件")
@@ -274,6 +317,31 @@ def selftest():
         code, result, _, posted = run(given, reply, *([publish] if publish else []))
         if (code, result["status"], len(posted)) != want:
             failures.append(f"{label}: {(code, result, posted)} != {want}")
+    for label, reviewer, reply, want in (
+        ("Codex の審査を通った", "codex", codex_answer("指摘は無い。\n未解決の指摘: 0件"), (0, "posted", 1)),
+        ("Codex の指摘が残る", "codex", codex_answer("直す。\n未解決の指摘: 1件"), (3, "refused", 0)),
+        ("Codex が審査の失敗を報せた", "codex",
+         codex_answer("未解決の指摘: 0件", {"type": "turn.failed"}, {"type": "turn.completed"}), (1, "failed", 0)),
+        ("Codex がエラーを報せた", "codex",
+         codex_answer("未解決の指摘: 0件", {"type": "error"}, {"type": "turn.completed"}), (1, "failed", 0)),
+        ("Codex CLI が異常終了した", "codex", finished(codex_answer("未解決の指摘: 0件"), 1), (1, "failed", 0)),
+        ("Claude Code CLI が異常終了した", "opus", finished(clean, 1), (1, "failed", 0)),
+        ("Codex の審査が途中で切れた", "codex", codex_answer("未解決の指摘: 0件", {"type": "turn.started"}), (1, "failed", 0)),
+        ("JSON でない Codex の応答", "codex", "error: unexpected argument", (1, "failed", 0)),
+        ("Fable の審査を通った", "fable", answer("未解決の指摘: 0件", model="claude-fable-5"), (0, "posted", 1)),
+        ("Fable に頼んで opus が答えた", "fable", clean, (1, "failed", 0)),
+    ):
+        code, result, _, posted = run(payload, reply, reviewer=reviewer)
+        if (code, result["status"], len(posted)) != want:
+            failures.append(f"{label}: {(code, result, posted)} != {want}")
+
+    os.environ["CLAUDECODE"] = "1"
+    if run(payload, clean)[0] != 3:
+        failures.append("Claude Code 上で Codex を作成元とする投稿を通す")
+    if run(dict(payload, command=command.replace(credit, load("hooks", "guard-harness-issue").CLAUDE_CREDIT)), clean)[0]:
+        failures.append("Claude Code 上で Claude Code を作成元とする投稿を通さない")
+    del os.environ["CLAUDECODE"]
+
     if run(payload, answer("直す。\n未解決の指摘: 1件"))[1].get("review") != "直す。\n未解決の指摘: 1件":
         failures.append("拒否したときに審査の応答を返さない")
 
@@ -287,7 +355,7 @@ def selftest():
         return []
 
     with tempfile.TemporaryDirectory() as tmp:
-        submit(payload, Path(tmp), fetched, lambda *_: clean, lambda *_: "")
+        submit(payload, Path(tmp), "opus", fetched, lambda *_: finished(clean), lambda *_: "")
         if folders[0].exists():
             failures.append("審査に使った最新版を消さない")
 
@@ -296,7 +364,7 @@ def selftest():
             folders.append((folders[-1] / "held").open("w", encoding="utf-8"))
             return found
 
-        code, _ = submit(payload, Path(tmp), held, lambda *_: clean, lambda *_: "")
+        code, _ = submit(payload, Path(tmp), "opus", held, lambda *_: finished(clean), lambda *_: "")
         folders[-1].close()
         discard(folders[-2])
         if code != 0:
@@ -310,7 +378,10 @@ def selftest():
     if commits_in("abc1234で直し、deadbeefを含む。abc12は短い") != ["abc1234", "deadbeef"]:
         failures.append("日本語が続くコミットのハッシュを拾わない")
 
-    result = subprocess.run([sys.executable, __file__], input=b"{", capture_output=True, check=False)
+    for argv in ([], ["--reviewer"], ["--reviewer", "haiku"]):
+        if subprocess.run([sys.executable, __file__, *argv], input=b"{}", capture_output=True, check=False).returncode != 2:
+            failures.append(f"審査役を定めない起動を受け付ける: {argv}")
+    result = subprocess.run([sys.executable, __file__, "--reviewer", "opus"], input=b"{", capture_output=True, check=False)
     if result.returncode != 3 or json.loads(result.stdout.decode("utf-8")).get("status") != "refused":
         failures.append("読めない標準入力を拒否しない")
     for failure in failures:
