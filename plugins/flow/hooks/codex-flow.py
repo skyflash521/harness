@@ -40,7 +40,7 @@ def session_context():
 
 
 def flow_entrypoint(command):
-    """起動する同梱エントリポイントに要る導入契約の区分。コミットの入口があれば "dev"、レビュー・相談の CLI だけなら "base"、どちらも無ければ None。"""
+    """起動する同梱エントリポイントに要る導入契約の区分。コミットの入口があれば "dev"、レビュー・相談の CLI かイシューの投稿の入口だけなら "base"、どれも無ければ None。"""
     parser = hook("codex-guard-git-write")
     try:
         words = parser.words(command_text(command, parser))
@@ -60,6 +60,8 @@ def flow_entrypoint(command):
             if name in ("python", "python3", "py"):
                 if any(Path(value).name == "codex_commit.py" for value in args[1:]):
                     tiers.add("dev")
+                if any(Path(value).name == "codex_issue.py" for value in args[1:]):
+                    tiers.add("base")
                 if len(args) > 4 and Path(args[1]).name == "run_capped.py" and args[3] == "--":
                     args = args[4:]
                     name = parser.program(args[0]).removesuffix(".cmd").removesuffix(".ps1")
@@ -96,6 +98,7 @@ def command_text(command, parser):
     documents = []
     string_quote = None
     document = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_]\w*)\2")
+    substitution = re.compile(r"(?<!\\)(?:\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`)")
     for line in command.splitlines(keepends=True):
         if string_quote:
             if line.startswith(string_quote + "@"):
@@ -103,9 +106,11 @@ def command_text(command, parser):
                 output.append(line[2:])
             continue
         if documents:
-            delimiter, tabs = documents[0]
+            delimiter, tabs, expanded, body = documents[0]
             if (line.lstrip("\t") if tabs else line).rstrip("\r\n") == delimiter:
                 documents.pop(0)
+                output.extend(found + "\n" for found in substitution.findall("".join(body)) if expanded)
+            body.append(line)
             continue
         string = re.search(r"@(['\"])\s*$", line)
         if string:
@@ -117,9 +122,10 @@ def command_text(command, parser):
             try:
                 parser.words(line[:match.start()])
             except ValueError:
-                continue
+                if re.search(r"\$\([^()]*$", line[:match.start()]) is None:
+                    continue
             matches.append(match)
-        documents.extend((match.group(3), bool(match.group(1))) for match in matches)
+        documents.extend((match.group(3), bool(match.group(1)), not match.group(2), []) for match in matches)
         for match in reversed(matches):
             line = line[:match.start()] + line[match.end():]
         output.append(line)
@@ -201,6 +207,13 @@ def cli_reason(command):
                     return "Codex 相談は sandbox_mode を明示して起動する。"
         segment = []
     return None
+
+
+def issue_reason(command, cwd):
+    if not hook("guard-harness-issue").posts_to_harness(command, cwd):
+        return None
+    return (f"harness リポジトリのイシューへ投稿できるのは {(ROOT / 'scripts' / 'codex_issue.py').as_posix()} だけである。"
+            "flow:harness-issue スキルの手順に従い、同スクリプトで審査と投稿を行う。")
 
 
 def patch_documents(command, cwd):
@@ -330,7 +343,7 @@ def decide(data):
         if reason is None and data.get("tool_name") == "Bash" and isinstance(tool_input, dict):
             command = tool_input.get("command")
             if isinstance(command, str):
-                reason = cli_reason(command)
+                reason = cli_reason(command) or issue_reason(command, data.get("cwd") or Path.cwd())
             tier = flow_entrypoint(command) if isinstance(command, str) and reason is None else None
             if tier:
                 contract = load("check_adoption", ROOT / "contract" / "check_adoption.py")
@@ -423,6 +436,14 @@ def selftest():
         failures.append("オプション値の後の正規 CLI を拒否する")
     if flow_entrypoint("echo pwsh -Command 'python3 scripts/codex_commit.py --help'"):
         failures.append("シェル名を出力するだけの命令を起動と誤認する")
+    if flow_entrypoint("python3 scripts/codex_issue.py < request.json") != "base":
+        failures.append("イシューの投稿の入口に基本条項を求めない")
+    for command, denied in (("gh issue create --repo skyflash521/harness --title a --body b", True),
+                            ("gh issue list --repo skyflash521/harness", False)):
+        answer = decide({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(ROOT),
+                         "tool_input": {"command": command}})
+        if ("codex_issue.py" in json.dumps(answer)) != denied:
+            failures.append(f"harness のイシューへの直接の投稿の判定が逆: {command}")
     def entry(script, matcher=None):
         group = {"hooks": [{"type": "command", "command": f'python3 "${{PLUGIN_ROOT}}/hooks/{script}"'}]}
         return {"matcher": matcher, **group} if matcher else group

@@ -11,6 +11,8 @@ LAUNCHERS = {
 }
 EXEC_OPTIONS = {"-exec", "-execdir", "-ok", "-okdir"}
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+CONTINUATION = re.compile(r"\\\r?\n|(?<=\s)`\r?\n")
+POWERSHELL_ASSIGNMENT = re.compile(r"(?m)(?:^|(?<=[;|&{(]))\s*(?:\[[\w.\[\]]+\]\s*)?\$[\w:]+\s*\+?=")
 
 
 def head_name(token):
@@ -62,7 +64,7 @@ def strip_heredocs(command):
 
 def segments(command):
     """here-doc の本文を落とし、`;` `|` `&&` 等で区切ったセグメントのトークン列に分ける。解釈不能なら None。"""
-    command = strip_heredocs(command)
+    command = POWERSHELL_ASSIGNMENT.sub(";", CONTINUATION.sub("", strip_heredocs(command)))
     lexer = shlex.shlex(command.replace("\n", "\n;"), posix=True, punctuation_chars=";()<>|&")
     lexer.whitespace_split = True
     try:

@@ -37,6 +37,8 @@
 - `.githooks/` — コミット時に走る検査
 - `.github/workflows/` — CI
 - `.agents/plugins/marketplace.json` — Codex 用 marketplace。Claude 側の正本から生成する
+- `.claude/skills/` — このリポジトリの開発で使うスキル。`.agents/skills/` は Codex 用の同名のスキルで、
+  `.claude/skills/` の手順を指すだけとする
 - `.codex/config.toml` — Codex 用の marketplace 登録とプラグインの有効化
 - `.claude/settings.json` — permissions・sandbox・プラグインの有効化。フックの動作確認のための
   一時的な登録先は `.claude/settings.local.json`。**要らなくなったら直ちに消す**
@@ -62,6 +64,8 @@
 までで、実装は含めない——対象はその時点で作業ツリーにある変更である。たとえばプラグインアップデートを指示されたら、未レビューの
 変更のレビュー、未コミットの変更のコミット、未プッシュのコミットのプッシュを先に行う。
 前の段が収束しない・ユーザーの判断を要するなどで止まったら、後の段へ進まずにそこで止まる。
+
+このリポジトリの GitHub イシューへの対応は `resolve-issues` スキルで進める。
 
 ## プラグインのバージョン
 

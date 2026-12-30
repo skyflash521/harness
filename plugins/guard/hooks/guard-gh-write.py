@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Bash と PowerShell の PreToolUse フック。Claude Code 専用で、deny ではなく ask を返す。
 
+flow プラグインの公開審査を通った、harness リポジトリのイシューへの投稿には何も返さない。審査を通ったかは
+flow の審査ゲートが答える。flow が無い・答えが得られないときは ask を返す。
+
 使い方: Bash・PowerShell の PreToolUse フックとして登録する。--selftest で自己テスト。
 """
 import json
 import re
+import subprocess
 import sys
+from pathlib import Path
 
-from hook_input import read_command
+from hook_input import command_of, read_event
 from shell_words import command_positions, head_name, segments, strip_heredocs
 
 READ_ONLY_GROUPS = {
@@ -51,6 +56,7 @@ GROUP_ALIASES = {
 # これらのグループの -h は --hostname・--homepage・--host の短形式で、ヘルプではない。
 VALUED_H_GROUPS = {"auth", "config", "repo"}
 REPO_FLAGS = {"-R", "--repo"}
+REVIEW_GATE = "hooks/guard-harness-issue.py"
 SHELLS = {
     "bash", "cmd", "dash", "eval", "iex", "invoke-expression", "powershell", "pwsh", "sh", "zsh",
 }
@@ -165,14 +171,38 @@ def decide(command):
     return None
 
 
+def review_gate(root):
+    """このプラグインと並べて置かれた flow の審査ゲート。複数の版があれば最新のもの。無ければ None。"""
+    def version(path):
+        return [int(part) if part.isdigit() else -1 for part in path.parents[1].name.split(".")]
+
+    installed = sorted((root.parents[1] / "flow").glob("*/" + REVIEW_GATE), key=version)
+    found = [path for path in (root.parent / "flow" / REVIEW_GATE, *installed) if path.is_file()]
+    return found[-1] if found else None
+
+
+def reviewed(gate, data):
+    if gate is None:
+        return False
+    try:
+        result = subprocess.run([sys.executable, str(gate), "--reviewed"], input=json.dumps(data).encode("utf-8"),
+                                capture_output=True, check=False)
+    except OSError:
+        return False
+    return result.returncode == 0 and result.stdout.strip() == b"reviewed"
+
+
 def main():
     # ハーネスが渡す JSON は UTF-8。既定の符号化で読むと非ASCII が化けて素通りする。
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    tool, command = read_command()
+    data = read_event()
+    tool, command = command_of(data)
     if tool is None:
         sys.exit(0)
     label = decide(command)
     if label is None:
+        sys.exit(0)
+    if label.startswith("gh issue ") and reviewed(review_gate(Path(__file__).resolve().parents[1]), data):
         sys.exit(0)
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
@@ -200,6 +230,11 @@ def selftest():
         ("コマンド置換の内側", "echo `gh pr merge 1`", "gh pr merge"),
         ("呼び出し演算子", "& gh pr merge 1", "gh pr merge"),
         ("環境変数の代入", "GH_TOKEN=x gh pr merge 1", "gh pr merge"),
+        ("PowerShell の変数への代入", "$url = gh pr merge 1", "gh pr merge"),
+        ("PowerShell の型付きの変数への代入", "[string]$url=gh pr merge 1", "gh pr merge"),
+        ("行の継続の後のオプション", "gh api repos/o/r/issues \\\n  -f title=x", "gh api"),
+        ("PowerShell の行の継続の後のオプション", "gh api repos/o/r/issues `\n  -f title=x", "gh api"),
+        ("行末のコマンド置換の次の行", "echo `date`\ngh pr merge 1", "gh pr merge"),
         ("起動子の後ろ", "sudo gh pr merge 1", "gh pr merge"),
         ("シェルへ渡した文字列", 'bash -c "gh pr merge 1"', "gh pr merge"),
         ("PowerShell へ渡した文字列", "pwsh -Command 'gh pr merge 1'", "gh pr merge"),
@@ -322,8 +357,41 @@ def selftest():
         if got != want:
             ok = False
             print(f"FAIL {why}: want={want} got={got} :: {command!r}")
-    print("ALL PASS" if ok else "SOME FAILED", f"({len(cases)} cases)")
+    gate_cases = review_gate_cases()
+    for why, got, want in gate_cases:
+        if got != want:
+            ok = False
+            print(f"FAIL {why}: want={want} got={got}")
+    print("ALL PASS" if ok else "SOME FAILED", f"({len(cases) + len(gate_cases)} cases)")
     sys.exit(0 if ok else 1)
+
+
+def review_gate_cases():
+    import tempfile
+
+    def put(path, text=""):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cache, source, alone = (Path(tmp, name) for name in ("cache", "source", "alone"))
+        put(cache / "flow" / "2026.930.1" / REVIEW_GATE)
+        latest = put(cache / "flow" / "2026.1209.1" / REVIEW_GATE)
+        beside = put(source / "plugins" / "flow" / REVIEW_GATE)
+        yes = put(Path(tmp, "yes.py"), "import json, sys\n"
+                  "print('reviewed' if json.load(sys.stdin) == {'a': '審査'} else '')\n")
+        silent = put(Path(tmp, "silent.py"))
+        broken = put(Path(tmp, "broken.py"), "print('reviewed'); raise SystemExit(1)\n")
+        return [
+            ("導入済みの版のうち最新のゲート", review_gate(cache / "guard" / "1.0.0"), latest),
+            ("同じリポジトリのゲート", review_gate(source / "plugins" / "guard"), beside),
+            ("flow が無い", review_gate(alone / "guard" / "1.0.0"), None),
+            ("審査を通ったと答えた", reviewed(yes, {"a": "審査"}), True),
+            ("何も答えない", reviewed(silent, {}), False),
+            ("異常終了した", reviewed(broken, {}), False),
+            ("ゲートが無い", reviewed(None, {}), False),
+        ]
 
 
 if __name__ == "__main__":

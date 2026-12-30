@@ -50,12 +50,11 @@ def refusal(reason):
 
 
 def check_review(text):
-    gate = load_hook("guard-commit-gate")
-    counts = [int(m.group(1)) for m in map(gate.DECLARATION.match, text.splitlines()) if m]
-    if not counts:
+    count = load_hook("guard-commit-gate").declared_count(text)
+    if count is None:
         return "レビュー応答の原文の末尾に、未解決件数の申告(未解決の指摘: N件)が無い"
-    if counts[-1] != 0:
-        return f"レビュー応答の申告が未解決 {counts[-1]} 件で、収束していない"
+    if count != 0:
+        return f"レビュー応答の申告が未解決 {count} 件で、収束していない"
     return None
 
 

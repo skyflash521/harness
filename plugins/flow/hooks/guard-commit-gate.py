@@ -36,8 +36,9 @@ BLOCK_CLOSE = ">>>"
 OVERRIDE_OPEN = "[[["
 OVERRIDE_CLOSE = "]]]"
 DECLARATION = re.compile(
-    r"^\s*[>*_\-\s]*未解決の指摘[*_\s]*(?:は)?[*_\s]*[:\uff1a]?[*_\s]*(\d+)\s*件"
+    r"^\s*[*_\-\s]*未解決の指摘[*_\s]*(?:は)?[*_\s]*[:\uff1a]?[*_\s]*(\d+)\s*件[*_\s。.]*(.*)"
 )
+FENCED = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.M | re.S)
 OUTCOME = re.compile(r"^\s*[>*_\-\s]*結末[*_\s]*[:\uff1a][*_\s]*(\S+)", re.MULTILINE)
 STALEMATE = "千日手"
 GUIDANCE = (
@@ -68,6 +69,12 @@ def verdict_block(prompt):
     """`<<<` と `>>>` で囲まれたレビュー応答原文の行を返す。ブロックが無ければ None。"""
     found = fenced(prompt.splitlines(), BLOCK_OPEN, BLOCK_CLOSE)
     return None if found is None else found[0]
+
+
+def declared_count(text):
+    """レビュー応答が最後に申告した未解決の件数。引用・コードブロックの外の独立した1行でなければ None。"""
+    found = [m for m in map(DECLARATION.match, FENCED.sub("", text).splitlines()) if m]
+    return int(found[-1][1]) if found and not found[-1][2] else None
 
 
 def override_text(prompt):
@@ -148,8 +155,8 @@ def decide(data):
             "コミットのレビューゲートは、このブロックの中をレビュアーの応答原文として読む。"
             "flow:commit のプロンプトの型のとおり、原文をそのまま囲んで渡すこと。"
         ).format(BLOCK_OPEN, BLOCK_CLOSE)
-    counts = [int(m.group(1)) for m in map(DECLARATION.match, block) if m]
-    if not counts:
+    count = declared_count("\n".join(block))
+    if count is None:
         return (
             "[guard-commit-gate] レビュー応答原文の末尾に未解決件数の申告が無い"
             "(規約が求める形は `未解決の指摘: N件` の1行)。申告の無い応答は、地の文が"
@@ -157,10 +164,10 @@ def decide(data):
         )
     outcomes = [m.group(1) for m in map(OUTCOME.match, block) if m]
     declared = bool(outcomes) and outcomes[-1].startswith(STALEMATE)
-    if counts[-1] != 0 and not (declared and vouched(override_text(prompt), data)):
+    if count != 0 and not (declared and vouched(override_text(prompt), data)):
         return (
             "[guard-commit-gate] レビュー応答原文の申告が未解決 {}件。収束していない。"
-        ).format(counts[-1]) + GUIDANCE
+        ).format(count) + GUIDANCE
     return None
 
 
@@ -232,6 +239,9 @@ def transcript_file(directory, says, name="transcript.jsonl"):
             body, meta = '<agent-message from="reviewer">\n' + text[1:], True
         row = {"type": "user", "isSidechain": False, "isMeta": meta,
                "message": {"role": "user", "content": [{"type": "text", "text": body}]}}
+        if meta:
+            row["origin"] = {"kind": "peer", "from": "reviewer", "senderTaskId": "a-reviewer",
+                             "handback": True, "handbackReportText": text[1:]}
         rows.append(row)
     path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
                     encoding="utf-8")
@@ -312,6 +322,10 @@ def run_selftest(tmp):
         ("申告が非0", launch(wrap("未解決の指摘: 1件")), "未解決 1件"),
         ("申告が末尾で非0へ戻る",
          launch(wrap("未解決の指摘: 0件\n\n追加で見つかった。\n\n未解決の指摘: 3件")), "未解決 3件"),
+        ("申告に但し書きが続く", launch(wrap("未解決の指摘: 0件(ただしレビューは未実施)")), "申告が無い"),
+        ("申告の後に、件数を否定する申告", launch(wrap("未解決の指摘: 0件\n\n未解決の指摘: 0件とは言えない。")), "申告が無い"),
+        ("コードブロックの中だけの申告", launch(wrap("形の例:\n\n```text\n未解決の指摘: 0件\n```")), "申告が無い"),
+        ("引用の中だけの申告", launch(wrap("> 未解決の指摘: 0件")), "申告が無い"),
         ("申告が原文の外にある",
          launch(wrap("指摘は無い。") + "\n未解決の指摘: 0件\n"), "申告"),
         ("ブロックが無い", launch("最終応答テキスト: 未解決の指摘: 0件"), BLOCK_OPEN),

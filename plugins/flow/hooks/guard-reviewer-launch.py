@@ -22,12 +22,17 @@ import tempfile
 from pathlib import Path
 
 REQUIRED_FILES = ("review-viewpoints.md", "review-response.md", "review-request.md")
-REVIEWERS = ("opus-reviewer", "fable-reviewer")
+PUBLICATION_FILES = ("harness-issue.md", "review-response.md")
+REVIEWERS = {
+    "opus-reviewer": REQUIRED_FILES,
+    "fable-reviewer": REQUIRED_FILES,
+    "publication-reviewer": PUBLICATION_FILES,
+}
 
 GUIDANCE = (
     "レビュー指示文に、レビュアーが自分の定義から正本として参照する規約ファイルの**絶対パス**を"
-    "書くこと(常設観点の規約・レビュー応答の規約・レビュー依頼の規約)。所在の提示は読む量・"
-    "読み方の指定ではないので、レビュアーが読める範囲を狭めることにはならない。"
+    "書くこと。所在の提示は読む量・読み方の指定ではないので、レビュアーが読める範囲を狭めることには"
+    "ならない。"
 )
 
 
@@ -53,19 +58,20 @@ def decide(data):
     if not isinstance(tool_input, dict):
         return None
     subagent_type = tool_input.get("subagent_type")
-    if not isinstance(subagent_type, str) or subagent_type.split(":")[-1] not in REVIEWERS:
+    required = REVIEWERS.get(subagent_type.split(":")[-1]) if isinstance(subagent_type, str) else None
+    if required is None:
         return None
     prompt = tool_input.get("prompt")
     if not isinstance(prompt, str):
         prompt = ""
-    missing = [name for name in REQUIRED_FILES if not is_absolute_path_to(prompt, name)]
+    missing = [name for name in required if not is_absolute_path_to(prompt, name)]
     if not missing:
         return None
     return (
         "[guard-reviewer-launch] {} の起動に、実在する規約ファイルの絶対パスが無い: {}。"
         "レビュアーは自分の定義ファイルの所在を知らないので、定義に書かれた相対リンクを作業"
         "ディレクトリからは解決できない。このまま起動すると、レビュアーは正本を開けないまま走り、"
-        "常設観点を欠いたレビューが確認済みとして返る。{}"
+        "規約を欠いたレビューが確認済みとして返る。{}"
     ).format(subagent_type, "・".join(missing), GUIDANCE)
 
 
@@ -135,6 +141,8 @@ def selftest():
             ("日本語の記号で囲んだ絶対パス",
              launch("flow:fable-reviewer",
                     prompt_with(plugin_criteria, *REQUIRED_FILES, template="「{}」\n"))),
+            ("公開審査に規約2件",
+             launch("flow:publication-reviewer", prompt_with(plugin_criteria, *PUBLICATION_FILES))),
             ("レビュー専用でないエージェント", launch("codex:codex-rescue", "レビューさせよ")),
             ("Agent 以外のツール",
              dict(launch("flow:opus-reviewer", "この変更をレビューせよ"), tool_name="Bash")),
@@ -155,6 +163,9 @@ def selftest():
              launch("flow:opus-reviewer",
                     "{}\uff08plugins/flow/docs/criteria/review-viewpoints.md\uff09".format(existing)),
              REQUIRED_FILES),
+            ("公開審査にコードレビューの規約を渡している",
+             launch("flow:publication-reviewer", prompt_with(plugin_criteria, *REQUIRED_FILES)),
+             ("harness-issue.md",)),
             ("実在しない絶対パスを渡している",
              launch("flow:fable-reviewer",
                     prompt_with(Path(tmp) / "無い場所" / "docs" / "criteria", *REQUIRED_FILES)),
@@ -206,4 +217,5 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if "--selftest" in sys.argv:
         selftest()
-    main()
+    else:
+        main()

@@ -32,11 +32,12 @@ WRAPPERS = frozenset((
     "env", "sudo", "xargs", "nohup", "command", "exec", "builtin", "nice", "timeout", "time", "stdbuf",
     "call", "start",
 ))
-KEYWORDS = frozenset(("if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"))
+KEYWORDS = frozenset(("if", "then", "else", "elif", "do", "while", "until", "!", "return"))
 EXEC_OPTIONS = frozenset(("-exec", "-execdir", "-ok", "-okdir"))
-ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
-SWITCH = re.compile(r"/[A-Za-z]")
-OPERATORS = frozenset(";&|<>()\n")
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=|(?:\[[\w.\[\]]+\])?\$[\w:.{}\[\]]+\+?$|\[[\w.\[\]]+\]$|\+?=$")
+WRAPPER_OPTIONS_WITH_VALUE = frozenset(("-u", "--unset", "-C", "-I", "-d", "-a"))
+SWITCH = re.compile(r"/[A-Za-z]|\d+[smhd]")
+OPERATORS = frozenset(";&|<>(){}\n")
 QUOTES = "\"'"
 BLANKS = " \t\r"
 ESCAPES = "\\`"
@@ -47,16 +48,25 @@ GUIDANCE = (
 )
 
 
-def words(text):
+def words(text, bash=True):
     """(語, 引用符で囲まれていたか)の列に分ける。区切り文字は単独の語になる。
 
     バックスラッシュとバッククォートは、空白・区切り文字・引用符の直前にあるときだけ次の1文字を
-    語の一部にするエスケープとして読む。それ以外は、パスの区切りとして文字どおりに読む。
+    語の一部にするエスケープとして読む。改行の直前にあるときは行の継続として、改行ごと読み捨てる。
+    それ以外のバッククォートは、次のバッククォートとの対をコマンド置換の `$(` と `)` として読む。
+    それ以外のバックスラッシュは、パスの区切りとして文字どおりに読む。PowerShell の代入の `=` は語を切る。
+    空白を挟まずに閉じる波括弧は語の一部とし、ほかの波括弧は区切り文字とする。語の先頭の `#` から行末までは
+    読み捨てる。二重引用符の中の `$(` から `)` までに在る二重引用符は、語の文字とする。
+    引用符の中のエスケープは Bash の規則で読み、それで引用符が閉じなければ、PowerShell の規則で読み直す。
+    どちらでも閉じなければ ValueError。
     """
     tokens = []
     current = []
     quote = None
     quoted = False
+    escaping = False
+    substituting = False
+    special = BLANKS + "".join(OPERATORS) + QUOTES + ESCAPES
 
     def flush():
         nonlocal current, quoted
@@ -69,26 +79,40 @@ def words(text):
         char = text[index]
         following = text[index + 1] if index + 1 < len(text) else ""
         if quote:
-            if char == "\\" and following == quote:
+            if escaping and char == ("\\" if bash else "`") and following in (quote, "\\", "`"):
                 current.append(following)
                 index += 1
-            elif char == quote:
+            elif char == quote and (char == "'" or "$(" not in "".join(current) or current.count("(") <= current.count(")")):
                 quote = None
+            elif char == "`" and bash and quote == '"':
+                current.extend(")" if substituting else "$(")
+                substituting = not substituting
             else:
                 current.append(char)
-        elif char in ESCAPES and following and following in BLANKS + "".join(OPERATORS) + QUOTES + ESCAPES:
+        elif char == "`" and (substituting or following not in special and "`" in text[index + 1:]):
+            flush()
+            tokens.append((")" if substituting else "(", False))
+            substituting = not substituting
+        elif char in ESCAPES and following == "\n":
+            index += 1
+        elif char in ESCAPES and following and following in special:
             current.append(following)
             index += 1
         elif char in QUOTES:
+            escaping = char == '"' or (bash and current[-1:] == ["$"])
             quote, quoted = char, True
-        elif char in BLANKS:
+        elif char == "#" and not current:
+            index = (text + "\n").index("\n", index) - 1
+        elif char in BLANKS or char == "=" and ASSIGNMENT.fullmatch("".join(current)):
             flush()
-        elif char in OPERATORS:
+        elif char in OPERATORS and not (re.match(r"\{[^\s{}]*\}", text[index:]) or char == "}" and "{" in current):
             flush()
             tokens.append((char, False))
         else:
             current.append(char)
         index += 1
+    if quote and bash:
+        return words(text, bash=False)
     if quote:
         raise ValueError("引用符が閉じていない")
     flush()
@@ -133,7 +157,7 @@ def command_positions(segment):
     expecting = True
     for index, word in enumerate(segment):
         if expecting:
-            if skippable(word):
+            if skippable(word) or index and segment[index - 1] in WRAPPER_OPTIONS_WITH_VALUE:
                 continue
             expecting = False
             yield index
@@ -292,6 +316,24 @@ DENIES = (
     ("セミコロンの後", "git status; git commit -m x"),
     ("パイプの後", "echo x | git commit -F -"),
     ("改行の後", "git status\ngit commit -m x"),
+    ("行の継続の後の副コマンド", "git \\\n  commit -m x"),
+    ("コマンド置換で終わる行の次の行", "echo `date`\ngit reset --hard"),
+    ("バッククォートのコマンド置換の中", "x=`git reset --hard`"),
+    ("PowerShell の変数へ受ける形", "$out = git reset --hard"),
+    ("PowerShell の変数へ空白なしで受ける形", "$out=git reset --hard"),
+    ("コマンド置換の直後の区切り文字の後", "echo `date`; git reset --hard"),
+    ("PowerShell の型付きの変数へ受ける形", "[string]$out=git reset --hard"),
+    ("PowerShell の属性へ受ける形", "$result.Output = git reset --hard"),
+    ("PowerShell のブロックの中", "try { git reset --hard } catch { Write-Error $_ }"),
+    ("PowerShell の、空白の無いブロックの中", "1..3 | ForEach-Object {git reset --hard}"),
+    ("引用符を1つだけ含むコメントの次の行", "# don't stop\ngit reset --hard"),
+    ("二重引用符の中のコマンド置換の後", 'echo "$(date +"%Y %m")"; git reset --hard'),
+    ("PowerShell の return の後", "function Undo { return git reset --hard }"),
+    ("語の途中に `#` がある行の続き", "echo a#b; git reset --hard"),
+    ("timeout の単位付きの秒数の後", "timeout 60s git reset --hard"),
+    ("xargs の置き換え文字列の後", "echo a | xargs -I {} git rm {}"),
+    ("xargs の区切り文字の後", "echo a | xargs -d '\\n' git rm"),
+    ("env で取り除く環境変数の後", "env -u GIT_DIR -u PYTHONUTF8 git reset --hard"),
     ("env を前置", "env GIT_TRACE=1 git commit -m x"),
     ("環境変数の代入を前置", "FOO=1 git commit -m x"),
     ("sudo を前置", "sudo git reset --hard"),
@@ -333,6 +375,15 @@ PASSES = (
     ("表示の引数", 'echo "git commit -m x"'),
     ("表示の空白なしの引数", "echo git commit"),
     ("絶対パスの別コマンドの引数", "/usr/bin/rg git commit"),
+    ("ANSI-C 引用の中の打ち消した引用符", "echo $'it\\'s commit'; git log"),
+    ("二重引用符の中の打ち消したバックスラッシュ", 'echo "C:\\\\" "a \\"b\\""; git log --grep commit'),
+    ("PowerShell の、末尾がバックスラッシュの二重引用符", 'git log --grep "commit\\"'),
+    ("末尾がバックスラッシュの単引用符", "git log -S 'C:\\reset\\'"),
+    ("コメント", "git status # git reset --hard\n# don't git commit"),
+    ("PowerShell のブロックの中の、ファイルを指定するステージ", "if ($ok) { git add -- a.txt }"),
+    ("波括弧を含む語", "git show stash@{0} HEAD@{1}; echo ${reset} {commit,add}"),
+    ("PowerShell の、打ち消した二重引用符", 'git log --grep "`"commit`" a" -n 1'),
+    ("PowerShell の、改行の記法を含む二重引用符", 'git log --grep "commit`n"'),
     ("PowerShell の設定値は命令ではない", 'powershell -ConfigurationName "git commit" -Command echo ok'),
 )
 

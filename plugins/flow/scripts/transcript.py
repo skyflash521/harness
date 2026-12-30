@@ -7,16 +7,22 @@
 
 import して使う。--selftest で自己テスト。
 """
+import html
 import json
+import re
 import sys
 from pathlib import Path
 
-HANDBACK = "<agent-message"
 SKIP_PREFIXES = ("<system-reminder>", "<ide_opened_file>", "<ide_selection>", "<command-",
                  "<local-command-", "<task-notification>", "<cross-session-message",
                  "[Cross-session", "[Request interrupted", "<hook_prompt",
                  "<external_codex_apps_open_page>",
                  "# AGENTS.md instructions", "<environment_context>", "<user_instructions>")
+
+NOTIFICATION = re.compile(
+    r"<task-notification>\n<task-id>([^<]+)</task-id>\n(?:<tool-use-id>([^<]*)</tool-use-id>\n)?"
+    r".*?<status>completed</status>\n"
+    r".*\n<result>(.*)</result>", re.S)
 
 
 def text_blocks(content):
@@ -184,15 +190,11 @@ def latest_instruction(rows):
 def instructions_after(rows, pattern, wanted):
     """サブエージェントの応答の末尾の宣言が wanted だった後の、ユーザー発言の本文。無ければ空。
 
-    応答はハーネスが親の転写へメタ行として挿し、その本文は `<agent-message` を含む。道具の結果は見ない。
     宣言が複数あるときは末尾のものを採る。"""
     found = None
-    for index, row in enumerate(rows):
-        if row.get("toolUseResult") is not None or not row.get("isMeta"):
-            continue
-        text = "\n".join(text_blocks((row.get("message") or {}).get("content")))
+    for index, _, text, _ in handbacks(rows):
         declared = [m.group(1) for m in pattern.finditer(text)]
-        if HANDBACK in text and declared and declared[-1].startswith(wanted):
+        if declared and declared[-1].startswith(wanted):
             found = index
     if found is None:
         return []
@@ -220,7 +222,7 @@ def calls_since_last_instruction(rows):
 
 def blocks_of(row):
     """その行の内容ブロック。文字列で来る content も1つのブロックとして扱う。"""
-    if row.get("isSidechain"):
+    if row.get("isSidechain") or row.get("type") not in ("user", "assistant"):
         return []
     content = (row.get("message") or {}).get("content")
     if isinstance(content, str):
@@ -249,6 +251,45 @@ def launches(rows):
                 agent_id = result.get("agentId") if isinstance(result, dict) else None
                 if isinstance(agent_id, str) and agent_id:
                     pending[block["tool_use_id"]][2].add(agent_id)
+    return found
+
+
+def handbacks(rows):
+    """サブエージェントがこのセッションへ返した応答を `[位置, agentId, 本文, 呼び出しの id]` で返す。
+
+    呼び出しの id は、終了通知では応えた `Agent`・`SendMessage` の id(無ければ空文字列)、ほかの形では
+    None。終了通知の本文は、応答そのものではなく、別の行で届けたことやまだ応答していないことを告げる
+    ハーネスの文言のことがある。"""
+    found, delivered = [], set()
+    for index, row in enumerate(rows):
+        if row.get("isSidechain"):
+            continue
+        attachment = row.get("attachment")
+        origin = row.get("origin") or (attachment.get("origin") if isinstance(attachment, dict) else None)
+        result = row.get("toolUseResult")
+        kind = origin.get("kind") if isinstance(origin, dict) else None
+        delivery = call = None
+        if kind == "peer" and origin.get("handback"):
+            agent_id, text = origin.get("senderTaskId"), origin.get("handbackReportText")
+            delivery = origin.get("handbackToolUseId")
+        elif kind == "task-notification":
+            content = attachment.get("prompt") if attachment else (row.get("message") or {}).get("content")
+            notified = NOTIFICATION.match("\n".join(text_blocks(content)))
+            if not notified:
+                continue
+            agent_id, call, text = notified[1], notified[2] or "", html.unescape(notified[3])
+        elif isinstance(result, dict) and result.get("status") == "completed":
+            report = result.get("handbackReport")
+            agent_id = result.get("agentId")
+            if isinstance(report, dict):
+                text, delivery = report.get("text"), report.get("toolUseId")
+            else:
+                text = "\n".join(text_blocks(result.get("content")))
+        else:
+            continue
+        if isinstance(agent_id, str) and isinstance(text, str) and (delivery is None or delivery not in delivered):
+            found.append([index, agent_id, text, call])
+            delivered.add(delivery)
     return found
 
 
@@ -317,26 +358,29 @@ def selftest():
 
     mark = re.compile(r"^結末[\uff1a:](\S+)", re.MULTILINE)
 
+    def peer(text, handback=True):
+        return {"kind": "peer", "from": "reviewer", "senderTaskId": "a1", "handback": handback,
+                "handbackReportText": text}
+
     def handback(text):
-        row = user('<agent-message from="reviewer">\n' + text)
-        row["isMeta"] = True
-        return row
+        return dict(user('<agent-message from="reviewer">\n' + text, meta=True), origin=peer(text))
 
     def result(text):
-        row = handback(text)
-        row["toolUseResult"] = {"prompt": text, "content": text}
-        return row
+        return dict(user(text), toolUseResult={"prompt": text, "content": text})
 
     check("応答より後の発言だけを返す",
           instructions_after([user("先の指示"), handback("結末:千日手"), user("後の指示")],
                              mark, "千日手"),
           ["後の指示"])
+    check("手番の途中に届いた応答も起点になる",
+          instructions_after([{"type": "attachment", "attachment": {"origin": peer("結末:千日手")}},
+                              user("後の指示")], mark, "千日手"), ["後の指示"])
     check("発言の本文にある印は起点にならない",
           instructions_after([user('<agent-message from="reviewer">\n結末:千日手'), user("後の指示")],
                              mark, "千日手"), [])
     check("道具の結果にある印は起点にならない",
           instructions_after([result("結末:千日手"), user("後の指示")], mark, "千日手"), [])
-    check("応答のタグが無いメタ行の印は起点にならない",
+    check("応答でないメタ行の印は起点にならない",
           instructions_after([user("結末:千日手", meta=True), user("後の指示")], mark, "千日手"), [])
     check("宣言が継続なら起点にならない",
           instructions_after([handback("結末:継続"), user("後の指示")], mark, "千日手"), [])
@@ -376,6 +420,49 @@ def selftest():
     check("起動を名前と agentId の両方へ解決する",
           [(index, kind, sorted(names)) for index, kind, names in found],
           [(1, "flow:commit-worker", ["a1", "committer"]), (3, "flow:opus-reviewer", ["a2"])])
+
+    check("起動を写した記録用の行を数えない",
+          len(launches([agent_use("u1", "flow:commit-worker"),
+                        {**agent_use("u1", "flow:commit-worker"), "type": "api-request-blob"}])), 1)
+
+    def notified(result, status="completed", kind="task-notification"):
+        return {"type": "user", "origin": {"kind": kind}, "message": {"content": (
+            "<task-notification>\n<task-id>a1</task-id>\n<tool-use-id>u1</tool-use-id>\n"
+            f"<status>{status}</status>\n<summary>Agent \"審査\" finished</summary>\n"
+            f"<note>注記</note>\n<result>{result}</result>\n<usage></usage>\n</task-notification>")}}
+
+    def finished(**result):
+        return {"type": "user", "toolUseResult": {"agentId": "a1", **result},
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "u1"}]}}
+
+    for label, row, expected in (
+        ("手番の間に届いた応答", {"type": "user", "isMeta": True, "origin": peer("応答")},
+         [[0, "a1", "応答", None]]),
+        ("手番の途中に届いた応答", {"type": "attachment", "attachment": {"origin": peer("応答")}},
+         [[0, "a1", "応答", None]]),
+        ("同期の起動の応答", finished(status="completed", handbackReport={"text": "応答"}),
+         [[0, "a1", "応答", None]]),
+        ("応答を content に持つ同期の起動",
+         finished(status="completed", content=[{"type": "text", "text": "応答"}]), [[0, "a1", "応答", None]]),
+        ("終了通知が運ぶ応答", notified("応答\n&lt;a&gt;"), [[0, "a1", "応答\n<a>", "u1"]]),
+        ("手番の途中に届いた終了通知",
+         {"type": "attachment", "attachment": {"origin": {"kind": "task-notification"},
+                                               "prompt": notified("応答")["message"]["content"]}},
+         [[0, "a1", "応答", "u1"]]),
+        ("止められたエージェントの終了通知", notified("応答", status="killed"), []),
+        ("ユーザーが終了通知の形を書いた発言", notified("応答", kind="human"), []),
+        ("背景の起動の受付", finished(status="async_launched"), []),
+        ("応答でない送信", {"type": "user", "isMeta": True, "origin": peer("途中経過", handback=False)}, []),
+        ("ユーザーが応答の形を書いた発言", user('<agent-message from="reviewer">\n応答'), []),
+        ("サブエージェントが受けた応答", {"type": "user", "isSidechain": True, "origin": peer("応答")}, []),
+    ):
+        check(label, handbacks([row]), expected)
+
+    check("同じ応答が2つの行で届いても1度だけ数える",
+          handbacks([finished(status="completed", handbackReport={"text": "応答", "toolUseId": "h1"}),
+                     {"type": "user", "isMeta": True, "origin": {**peer("応答"), "handbackToolUseId": "h1"}},
+                     {"type": "user", "isMeta": True, "origin": {**peer("応答"), "handbackToolUseId": "h2"}}]),
+          [[0, "a1", "応答", None], [2, "a1", "応答", None]])
 
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp, "transcript.jsonl")

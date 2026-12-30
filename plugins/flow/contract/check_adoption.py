@@ -43,6 +43,7 @@ SKILL_TIERS = {
     "flow:run-and-bench": TIER_BASE,
     "flow:codex-consult": TIER_BASE,
     "flow:codex-watchdog": TIER_BASE,
+    "flow:harness-issue": TIER_BASE,
 }
 
 
@@ -549,7 +550,8 @@ def _selftest():
         "flow:commit": TIER_DEV,
         **{f"flow:{name}": TIER_BASE for name in (
             "run-and-bench", "codex-consult", "codex-watchdog", "codex-review-loop", "fable-review-loop",
-            "opus-review-loop", "review-loop-judgement", "review-loop-subagent", "autonomous-dev", "plan")},
+            "opus-review-loop", "review-loop-judgement", "review-loop-subagent", "autonomous-dev", "plan",
+            "harness-issue")},
     }
     for name, want in {**expected_tiers, "flow:unknown": TIER_DEV}.items():
         if skill_tier(name) != want:

@@ -33,6 +33,11 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-codex-launch.py\"",
             "shell": "bash"
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-harness-issue.py\"",
+            "shell": "bash"
           }
         ]
       },
@@ -47,6 +52,11 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-codex-launch.py\"",
+            "shell": "bash"
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-harness-issue.py\"",
             "shell": "bash"
           }
         ]

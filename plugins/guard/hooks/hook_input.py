@@ -4,12 +4,19 @@ import json
 import sys
 
 
-def read_command(codex=False):
+def read_event():
     sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     try:
-        data = json.load(sys.stdin)
+        return json.load(sys.stdin)
     except (json.JSONDecodeError, EOFError, UnicodeDecodeError):
-        return None, None
+        return None
+
+
+def read_command(codex=False):
+    return command_of(read_event(), codex)
+
+
+def command_of(data, codex=False):
     if not isinstance(data, dict):
         return None, None
     tool = data.get("tool_name")

@@ -25,6 +25,7 @@ CONTROL_CHARS = ";&|<>\n"
 GLOB_CHARS = "*?[]{}"
 WORKER = "commit-worker"
 HYGIENE_HOOK = Path(__file__).resolve().parent / "guard-artifact-hygiene.py"
+ISSUE_HOOK = Path(__file__).resolve().parent / "guard-harness-issue.py"
 RELATIVE_REFERENCE_GROUP = "P2"
 # 「グラウンド」を含む語(バックグラウンド等)はレビューのラウンド番号ではない。
 WORK_PROCESS_STEP = re.compile(r"Step\s*[0-9]|ステップ\s*[0-9]|(?<!グ)ラウンド")
@@ -144,7 +145,7 @@ def _has_shell_syntax(text):
 
 
 def _tokens(command):
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
     return list(lexer)
@@ -619,6 +620,19 @@ def _bare_non_commit_git(command):
     return not any(_mentions_commit(arg) for arg in tokens[2:])
 
 
+def _only_posts_issue(command):
+    """文面がどんな語を含んでも git を実行しない、`gh issue` の単独の1コマンドか。フックを読めなければ偽。"""
+    if not command.startswith("gh issue "):
+        return False
+    try:
+        spec = importlib.util.spec_from_file_location("_issue", ISSUE_HOOK)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.LITERAL_FORM.fullmatch(command) is not None
+    except (OSError, AttributeError, ImportError, SyntaxError, ValueError):
+        return False
+
+
 def _from_commit_worker(data):
     """フック入力がコミットワーカーからの発火か。
 
@@ -642,6 +656,8 @@ def classify(command, root=None, staged=None, worker=False, amend=None):
     amend は amend を許す条件の実測。既定の None は渡し忘れを amend へ通さないため。
     """
     if not isinstance(command, str) or not command.strip():
+        return "pass", None
+    if _only_posts_issue(command.strip()):
         return "pass", None
     if not worker and _mentions_commit(command) and not _bare_non_commit_git(command):
         return "deny", COMMIT_CALLER_DENY_REASON
@@ -856,6 +872,7 @@ def selftest():
         CaseGroup("git reset はどの形も deny する", [
             ("git reset", "deny"),
             ("git -c user.name=x reset --hard", "deny"),
+            ("git \\\n  reset --hard", "deny"),
             ("/usr/bin/git reset --hard", "deny"),
             ("time git reset --hard", "deny"),
             ("VAR=x git reset", "deny"),
@@ -953,6 +970,12 @@ def selftest():
         CallerCase("agent_id が文字列でない",
                    COMMIT, {"agent_id": 1, "agent_type": "flow:commit-worker"}, "deny"),
         CallerCase("agent_type が無い", COMMIT, {"agent_id": "a1"}, "deny"),
+        CallerCase("イシューの文面の中の git の書き込み",
+                   "gh issue create --title 'a' --body '`git commit -m x` は it'\\''s 止まる'", {}, "pass"),
+        CallerCase("イシューの文面へ展開される commit",
+                   "gh issue create --title 'a' --body \"$(git commit -m x)\"", {}, "deny"),
+        CallerCase("イシューの投稿に改行で続く commit",
+                   "gh issue create --title 'a' --body 'b'\ngit commit -m x", {}, "deny"),
         CallerCase("メインモデルが子シェルの内側へ隠した commit",
                    "bash -c \"git commit -m x\"", {}, "deny"),
         CallerCase("ワーカーが子シェルの内側へ隠した commit(素の形の規律に委ねる)",
