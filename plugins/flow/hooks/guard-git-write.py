@@ -86,6 +86,7 @@ COMMIT_CALLER_DENY_REASON = (
     "読み取りが目的なら、git と commit を同じ呼び出しに含めない形で出し直すこと。コミットを"
     "子シェル・別のツール・別種のサブエージェント経由で出し直して回避しないこと。"
 )
+NOT_PLAIN_REASON = "Use plain git add/commit from the repository cwd"
 AMEND_FORM_REASON = (
     "The only amend this guard allows is git commit --amend -m <message>, written in exactly that "
     "order with a single -m: it rewrites the message of the commit you just made and nothing "
@@ -265,15 +266,40 @@ def _tracked_file(root, path):
     return result.returncode == 0 and entries == [relative.encode("utf-8")]
 
 
-def _safe_add(args, root):
+def _work_tree(cwd):
+    """cwd を含む作業ツリーの最上位と、そのリポジトリの管理ディレクトリ。git が答えられなければ None。"""
+    out = _git_out(cwd, ["rev-parse", "--show-toplevel", "--git-common-dir"])
+    lines = out.splitlines() if out else []
+    if len(lines) != 2:
+        return None
+    # 管理ディレクトリは、cwd からの相対で返ることがある。
+    return Path(lines[0]).resolve(), (Path(cwd) / lines[1]).resolve()
+
+
+def _judged_place(data, command):
+    """判定に使うルートと、コマンドの相対パスの起点と、git がプロジェクトと別のリポジトリで動くか。"""
+    # CLAUDE_PROJECT_DIR は、セッションが同じリポジトリの別の作業ツリーへ移っても元の場所を指す。
+    project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    cwd = data.get("cwd")
+    # PreToolUse は Bash の呼び出しのたびに走り、git の起動がその待ち時間になる。
+    if isinstance(cwd, str) and cwd and isinstance(command, str) and "git" in command:
+        here, home = _work_tree(cwd), _work_tree(project)
+        if here:
+            return here[0], cwd, home is None or here[1] != home[1]
+    return project, project, False
+
+
+def _safe_add(args, root, base):
     """安全な add が名指ししたパスをリポジトリ相対の POSIX で返す。安全でなければ None。
+
+    base は相対パスの起点。
 
     シンボリックリンクや、インデックスと大文字小文字の異なる綴りでは、返す綴りがインデックスの持つ
     綴りと一致しない。呼び出し側の比較でステージ項目が名指しされていない側へ落ち、その add は止まる。
     """
     if len(args) < 2 or args[0] != "--":
         return None
-    root = Path(root).resolve()
+    root, base = Path(root).resolve(), Path(base).resolve()
     named = []
     for raw_path in args[1:]:
         if (
@@ -283,7 +309,7 @@ def _safe_add(args, root):
             or any(char in raw_path for char in GLOB_CHARS)
         ):
             return None
-        path = (root / raw_path).resolve(strict=False)
+        path = (base / raw_path).resolve(strict=False)
         try:
             relative = path.relative_to(root).as_posix()
         except ValueError:
@@ -317,16 +343,16 @@ def _staged_paths(root):
     return [entry.decode("utf-8", "replace") for entry in result.stdout.split(b"\0") if entry]
 
 
-def _staged_deletions(args, root):
+def _staged_deletions(args, root, base):
     try:
-        root = Path(root).resolve()
+        root, base = Path(root).resolve(), Path(base).resolve()
         result = subprocess.run(
             ["git", "-C", str(root), "diff", "--cached", "--name-only", "--diff-filter=D", "-z"],
             capture_output=True,
             check=False,
         )
         deleted = {entry.decode("utf-8", "replace") for entry in result.stdout.split(b"\0") if entry}
-        named = [(root / raw).resolve(strict=False).relative_to(root).as_posix() for raw in args[1:]]
+        named = [(base / raw).resolve(strict=False).relative_to(root).as_posix() for raw in args[1:]]
     except (OSError, ValueError):
         return []
     return [path for path in named if path in deleted]
@@ -653,9 +679,12 @@ def _from_commit_worker(data):
     return agent_type.split(":")[-1] == WORKER
 
 
-def classify(command, root=None, staged=None, worker=False, amend=None):
+def classify(command, root=None, staged=None, worker=False, amend=None, base=None,
+             foreign=False):
     """("deny", 理由) か ("pass", None) を返す。
 
+    base はコマンドの相対パスの起点。None なら root を起点にする。
+    foreign は git がプロジェクトと別のリポジトリで動くか。
     staged はインデックスの現在のステージ一覧。None なら共有インデックス検査を飛ばす。
     worker は呼び出し元がコミットワーカーか。既定の False は渡し忘れをコミットへ通さないため。
     amend は amend を許す条件の実測。既定の None は渡し忘れを amend へ通さないため。
@@ -708,7 +737,7 @@ def classify(command, root=None, staged=None, worker=False, amend=None):
     )
     if not plain_target:
         if any(map(_mentions_target, [tokens, *segments])):
-            return "deny", "Use plain git add/commit from the repository cwd"
+            return "deny", NOT_PLAIN_REASON
         return "pass", None
     if _has_shell_syntax(command):
         # ANSI-C クォート($'...')はドル記号で deny され、外すとエスケープが文字列として残る。
@@ -721,6 +750,9 @@ def classify(command, root=None, staged=None, worker=False, amend=None):
             )
         return "deny", "Do not combine or expand git add/commit commands"
 
+    if foreign:
+        return "deny", NOT_PLAIN_REASON
+
     args = tokens[2:]
     root = root or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     if tokens[1] == "commit":
@@ -731,9 +763,10 @@ def classify(command, root=None, staged=None, worker=False, amend=None):
         if not _safe_commit(args):
             return "deny", "Retry with git commit -m <message>"
         return _classify_message(args[1])
-    named = _safe_add(args, root)
+    base = base or root
+    named = _safe_add(args, root, base)
     if named is None:
-        gone = _staged_deletions(args, root)
+        gone = _staged_deletions(args, root, base)
         if gone:
             return "deny", (
                 "Retry with git add -- <explicit-file>... without the paths whose deletion is "
@@ -781,13 +814,13 @@ def main():
     if tool == "PowerShell":
         decision, reason = classify_powershell(command)
     else:
-        root = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        root, base, foreign = _judged_place(data, command)
         worker = _from_commit_worker(data)
         could_be_add = isinstance(command, str) and "git" in command and "add" in command
         could_be_amend = worker and isinstance(command, str) and "--amend" in command
         decision, reason = classify(
             command, root, _staged_paths(root) if could_be_add else None, worker,
-            _amend_state(root, data) if could_be_amend else None)
+            _amend_state(root, data) if could_be_amend else None, base, foreign)
         if decision == "pass" and worker and _is_plain_commit(command):
             _record_head(root, data)
     if decision == "deny":
@@ -1052,6 +1085,7 @@ def selftest():
     if work_process_references("") != []:
         failures.append(("作業過程参照の無いメッセージは空の一覧", "[]", repr(work_process_references(""))))
     failures += staged_deletion_failures()
+    failures += linked_worktree_failures()
     if not roundtrip_denies_main_thread():
         failures.append(("ハーネスと同じ形の起動でメインモデルの commit が deny されない",
                          "deny", "pass"))
@@ -1115,6 +1149,66 @@ def staged_deletion_failures():
         decision, reason = classify("git add -- nothere.txt", tmp, worker=True)
         if decision != "deny" or "already staged" in reason:
             failures.append(("追跡下に無いパスの add は削除の案内を出さない", "deny", reason))
+    return failures
+
+
+def linked_worktree_failures():
+    import tempfile
+
+    failures = []
+    with tempfile.TemporaryDirectory() as tmp:
+        main_tree, linked, other = (Path(tmp, name) for name in ("main", "linked", "other"))
+
+        def git(tree, *args):
+            subprocess.run(
+                ["git", "-C", str(tree), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                capture_output=True, check=True)
+
+        def reason(cwd, command, agent_id=None):
+            data = {"tool_name": "Bash", "cwd": str(cwd), "session_id": "S1",
+                    "tool_input": {"command": command}}
+            if agent_id:
+                data.update(agent_id=agent_id, agent_type=f"flow:{WORKER}")
+            result = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve())], input=json.dumps(data).encode("utf-8"),
+                cwd=main_tree, env={**os.environ, "CLAUDE_PROJECT_DIR": str(main_tree)},
+                capture_output=True, check=False)
+            if not result.stdout.strip():
+                return None if result.returncode == 0 else f"exit {result.returncode}"
+            return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+
+        def expect(why, want, got):
+            if (got is not None) if want is None else (want not in (got or "")):
+                failures.append((f"別の作業ツリーでの判定 / {why}", want or "pass", got or "pass"))
+
+        for tree in (main_tree, other):
+            tree.mkdir()
+            git(tree, "init", "-q")
+            git(tree, "commit", "-q", "--allow-empty", "-m", "init")
+        git(main_tree, "worktree", "add", "-q", "--detach", str(linked))
+        (linked / "sub").mkdir()
+        for path in (linked / "new.txt", linked / "staged.txt", linked / "sub" / "deep.txt",
+                     main_tree / "same.txt", other / "same.txt"):
+            path.write_text("x\n", encoding="utf-8")
+
+        expect("移った先にだけ在るファイルの add", None, reason(linked, "git add -- new.txt"))
+        expect("移った先のサブディレクトリからの add", None, reason(linked / "sub", "git add -- deep.txt"))
+        expect("プロジェクトにも同名のファイルが在る、別のリポジトリでの add", NOT_PLAIN_REASON,
+               reason(other, "git add -- same.txt"))
+        git(linked, "add", "--", "sub/deep.txt")
+        expect("サブディレクトリから名指したステージ済みのファイル", None,
+               reason(linked / "sub", "git add -- deep.txt"))
+        git(linked, "add", "--", "staged.txt")
+        (main_tree / "new.txt").write_text("x\n", encoding="utf-8")
+        expect("移った先のインデックスに在る、名指ししていないファイル", "staged.txt",
+               reason(linked, "git add -- new.txt"))
+
+        agent = f"worktree-{Path(tmp).name}"
+        message = "件名を書く\n\nCo-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
+        expect("移った先での commit", None, reason(linked, f"git commit -m '{message}'", agent))
+        git(linked, "commit", "-q", "-m", "x")
+        expect("移った先で自分が作ったコミットの amend", None,
+               reason(linked, f"git commit --amend -m '{message}'", agent))
     return failures
 
 
