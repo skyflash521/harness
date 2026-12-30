@@ -39,8 +39,6 @@ def run_review(command, *, cwd, input_text, timeout, env=None):
             process.communicate(timeout=5)
         except subprocess.TimeoutExpired:
             process.kill()
-            process.stdout.close()
-            process.stderr.close()
         raise
     return subprocess.CompletedProcess(command, process.returncode,
                                        stdout.decode("utf-8", errors="replace"),
@@ -115,6 +113,7 @@ def run_rpc(command, *, cwd, requests, timeout):
 
 
 def selftest():
+    import socket
     import tempfile
     import time
     from pathlib import Path
@@ -158,25 +157,34 @@ def selftest():
                             cwd=Path(scratch), input_text="日本語", timeout=20)
         if result.returncode != 0 or result.stdout.strip() != "日本語":
             failures.append("標準入力と出力の往復")
-        marker = Path(scratch) / "grandchild-survived"
-        spawned = Path(scratch) / "grandchild-spawned"
-        grandchild = f"import time; from pathlib import Path; time.sleep(8); Path({str(marker)!r}).touch()"
-        parent = ("import subprocess, sys, time; from pathlib import Path; "
-                  f"subprocess.Popen([sys.executable, '-c', {grandchild!r}], "
-                  f"stdout=sys.stdout, stderr=sys.stderr); Path({str(spawned)!r}).touch(); time.sleep(30)")
-        start = time.monotonic()
-        try:
-            run_review([sys.executable, "-c", parent],
-                       cwd=Path(scratch), input_text="", timeout=5)
-            failures.append("時間上限を検出しない")
-        except subprocess.TimeoutExpired:
-            if time.monotonic() - start > 30:
-                failures.append("時間上限後に復帰しない")
-        if not spawned.exists():
-            failures.append("孫プロセスを起動する前に時間上限へ達した")
-        time.sleep(9)
-        if marker.exists():
-            failures.append("時間上限後に孫プロセスが残る")
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        return_limit = 30
+        server.settimeout(return_limit)
+        grandchild = (f"import socket; socket.create_connection({server.getsockname()!r}, "
+                      f"timeout={2 * return_limit}).recv(1)")
+        for parent_wait in ("time.sleep(30)", "pass"):
+            parent = ("import subprocess, sys, time; "
+                      f"subprocess.Popen([sys.executable, '-c', {grandchild!r}], "
+                      f"stdout=sys.stdout, stderr=sys.stderr); {parent_wait}")
+            start = time.monotonic()
+            try:
+                run_review([sys.executable, "-c", parent],
+                           cwd=os.getcwd(), input_text="", timeout=5)
+                failures.append(f"時間上限を検出しない: {parent_wait}")
+            except subprocess.TimeoutExpired:
+                if time.monotonic() - start > return_limit:
+                    failures.append(f"時間上限後に復帰しない: {parent_wait}")
+            problem = f"孫プロセスが動き出す前に時間上限へ達した: {parent_wait}"
+            try:
+                with server.accept()[0] as connection:
+                    if parent_wait != "pass":
+                        problem = "時間上限後に孫プロセスが残る"
+                        connection.settimeout(return_limit)
+                        connection.recv(1)
+            except socket.timeout:
+                failures.append(problem)
+            except ConnectionError:
+                pass
     for failure in failures:
         print("FAIL " + failure)
     print("ALL PASS" if not failures else "SOME FAILED")

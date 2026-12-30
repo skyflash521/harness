@@ -142,6 +142,7 @@ def main():
 def selftest():
     import contextlib
     import io
+    import socket
     import tempfile
     import time
     from pathlib import Path
@@ -173,24 +174,30 @@ def selftest():
         result = subprocess.run([sys.executable, __file__, *args], capture_output=True, check=False)
         if result.returncode != 2:
             failures.append(f"使い方の誤りで 2 を返さない: {args}")
-    with tempfile.TemporaryDirectory() as scratch:
-        marker = Path(scratch) / "grandchild-survived"
-        spawned = Path(scratch) / "grandchild-spawned"
-        grandchild = f"import time; from pathlib import Path; time.sleep(8); Path({str(marker)!r}).touch()"
-        parent = ("import subprocess, sys, time; from pathlib import Path; "
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        return_limit = 30
+        server.settimeout(return_limit)
+        grandchild = (f"import socket; socket.create_connection({server.getsockname()!r}, "
+                      f"timeout={2 * return_limit}).recv(1)")
+        parent = ("import subprocess, sys, time; "
                   f"subprocess.Popen([sys.executable, '-c', {grandchild!r}], "
-                  f"stdout=sys.stdout, stderr=sys.stderr); Path({str(spawned)!r}).touch(); time.sleep(30)")
+                  "stdout=sys.stdout, stderr=sys.stderr); time.sleep(30)")
         start = time.monotonic()
         result = capped(5, parent)
         if result.returncode != 124:
             failures.append(f"上限超過で 124 を返さない: {result.returncode}")
-        if time.monotonic() - start > 30:
+        if time.monotonic() - start > return_limit:
             failures.append("上限超過の後に復帰しない")
-        if not spawned.exists():
-            failures.append("孫プロセスを起動する前に上限へ達した")
-        time.sleep(9)
-        if marker.exists():
-            failures.append("上限超過の後に孫プロセスが残る")
+        problem = "孫プロセスが動き出す前に上限へ達した"
+        try:
+            with server.accept()[0] as connection:
+                problem = "上限超過の後に孫プロセスが残る"
+                connection.settimeout(return_limit)
+                connection.recv(1)
+        except socket.timeout:
+            failures.append(problem)
+        except ConnectionError:
+            pass
     global _POST_KILL_WAIT_SEC
     saved = _POST_KILL_WAIT_SEC
     _POST_KILL_WAIT_SEC = 1.0
