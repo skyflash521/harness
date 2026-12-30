@@ -75,11 +75,16 @@ Codex ではイベントの `cwd` である。ルートそのものを親ディ�
 契約条項ではなく実行環境の前提。[起動時の契約確認](#起動時の契約確認)の対象には含めない。
 
 - guard・flow が動作するOSは Windows・macOS・Linux とする。
+
 - Claude Code の許可モードは `auto` を前提とする。auto は Bash の実行を無条件に通すわけではなく、分類器が危険と判断した形は止まる。
+
 - 各マシンに python3 が必要。Claude Code を使う Windows では Git Bash も必要。
+
 - codex 系スキルを使う場合は Node.js・Codex CLI・Codex プラグインの導入が別途必要。セットアップ
   未完了は実行時に検知して報告する機構を codex 系スキルが持つ。
+
 - `flow:harness-issue` を使う場合は、GitHub CLI と、`gh auth login` による GitHub へのログインが別途必要。
+
 - Codex CLI 上で flow を使う場合は、Claude Code CLI も別途必要になる。加えて Codex の設定(`config.toml`)に
   次の2つを加える。
   - `sandbox_workspace_write.network_access = true`。

@@ -6,7 +6,8 @@ on:
 
 jobs:
   lint:
-    runs-on: ubuntu-latest
+    # Python 3.9 の配布がある最新のイメージ。
+    runs-on: ubuntu-24.04
     strategy:
       # 要求する最低バージョンと最新の両方で走らせる。最低側は README が宣言する下限で、
       # ここで走らせなければ下限で壊れる変更を検出できない。
@@ -50,7 +51,7 @@ jobs:
           lycheeVersion: v0.24.2
 
   selftest:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ["3.9", "3.x"]
@@ -65,7 +66,7 @@ jobs:
         run: python3 scripts/run_selftests.py
 
   stamp:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ["3.9", "3.x"]
