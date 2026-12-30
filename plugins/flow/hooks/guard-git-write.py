@@ -65,6 +65,11 @@ REPOSITION_READONLY = {
 }
 # grep・cat-file の --textconv と --filters は外部ドライバを起動する。git は一意な短縮形も受け付ける。
 REPOSITION_UNSAFE_LONG = ("--open-files-in-pager", "--filters", "--textconv")
+SEGMENT = re.compile(r"""
+    ((?: '[^']*' | "(?:\\.|[^"\\])*" | \\. | (?<=[^\s;&|()])\# | [^'"\\\n;&|(){}`#] )+)
+    | \#[^\n]*
+    """, re.DOTALL | re.VERBOSE)
+LEADING_KEYWORDS = re.compile(r"\s*(?:(?:if|then|elif|else|while|until|do)\s+)*")
 GIT_WORD = re.compile(r"(?<![\w.-])git(?:\.exe)?(?![\w-])", re.IGNORECASE)
 COMMIT_WORD = re.compile(r"(?<![\w-])commit(?![\w-])", re.IGNORECASE)
 PS_WRITE_WORD = re.compile(r"(?<![\w-])(?:add|commit|reset)(?![\w-])", re.IGNORECASE)
@@ -674,7 +679,8 @@ def classify(command, root=None, staged=None, worker=False, amend=None):
             return "deny", "Unparseable git add/commit; retry with the regular form"
         return "pass", None
 
-    if _mentions_reset(tokens):
+    segments = [_tokens(LEADING_KEYWORDS.sub("", part, count=1)) for part in SEGMENT.findall(command)]
+    if any(map(_mentions_reset, [tokens, *segments])):
         return "deny", (
             "git reset is denied; ask the user to add an allow rule if truly needed. Do not work "
             "around this by using a plumbing equivalent (update-ref, symbolic-ref, checkout-index, "
@@ -701,7 +707,7 @@ def classify(command, root=None, staged=None, worker=False, amend=None):
         and tokens[1] in {"add", "commit"}
     )
     if not plain_target:
-        if _mentions_target(tokens):
+        if any(map(_mentions_target, [tokens, *segments])):
             return "deny", "Use plain git add/commit from the repository cwd"
         return "pass", None
     if _has_shell_syntax(command):
@@ -866,6 +872,8 @@ def selftest():
             ("VAR=x git commit -m 'x'", "deny"),
             ("command git add a.py", "deny"),
             ("stdbuf git add -A", "deny"),
+            ("git status\ngit add -- README.md", "deny"),
+            ("for f in a.py\ndo git add $f\ndone", "deny"),
             ("xargs git commit -m 'x'", "deny"),
             ("git.exe commit -m 'x'", "deny"),
         ]),
@@ -877,7 +885,22 @@ def selftest():
             ("time git reset --hard", "deny"),
             ("VAR=x git reset", "deny"),
             ("cd repo && git reset --hard", "deny"),
+            ("echo b\ngit reset --hard", "deny"),
+            ("echo b;(git reset --hard)", "deny"),
+            ("echo b |& git reset --hard", "deny"),
+            ("{ git reset --hard; }", "deny"),
+            ("echo `git reset --hard`", "deny"),
+            ("if git reset --hard; then echo b; fi", "deny"),
+            ("echo b\necho git reset", "pass"),
+            ("echo 'b\ngit reset --hard'", "pass"),
+            ("echo \"b\ngit reset --hard\"", "pass"),
+            ("echo b \\\n  git reset", "pass"),
             ("echo git reset", "pass"),
+        ]),
+        CaseGroup("コメントの中の記号を、コマンドの区切りにも引用にも数えない", [
+            ("# `git reset --hard`\necho b", "pass"),
+            ("# don't\ngit reset --hard\n# don't", "deny"),
+            ("echo b#'\ngit reset --hard\necho b#'", "pass"),
         ]),
         CaseGroup("別のリポジトリへ移した git の読み取り除外と、その境界", [
             ("cd /d && git -C /d/other-repo status --short", "deny"),
@@ -978,6 +1001,8 @@ def selftest():
                    "gh issue create --title 'a' --body 'b'\ngit commit -m x", {}, "deny"),
         CallerCase("メインモデルが子シェルの内側へ隠した commit",
                    "bash -c \"git commit -m x\"", {}, "deny"),
+        CallerCase("ワーカーが別のコマンドの次の行に書いた commit",
+                   f"echo b\n{COMMIT}", {"agent_id": "a1", "agent_type": "flow:commit-worker"}, "deny"),
         CallerCase("ワーカーが子シェルの内側へ隠した commit(素の形の規律に委ねる)",
                    "bash -c \"git commit -m x\"",
                    {"agent_id": "a1", "agent_type": "flow:commit-worker"}, "pass"),
