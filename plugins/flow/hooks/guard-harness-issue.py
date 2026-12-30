@@ -4,11 +4,10 @@
 通すのは、投稿するコマンドの全文が審査専用エージェントへの依頼の `<<<` と `>>>` の間に在り、その
 エージェントの応答の末尾の申告が `未解決の指摘: 0件` のときだけである。依頼と応答は、ハーネスが
 記録した転写から読む。別の審査専用エージェントが同じコマンドへ非0を申告していれば通さない。
-対応中を示す担当者の付け外しだけは、審査を求めずに通す。
 
 使い方: Bash・PowerShell の PreToolUse フックとして登録する。--selftest で自己テスト。
---reviewed を付けると、同じ標準入力がこのフックの通す投稿のときだけ標準出力へ reviewed と書く。guard の
-guard-gh-write.py が、確認を省いてよいかをこの形で尋ねる。
+--reviewed を付けると、同じ標準入力がこのフックの通す投稿か、決まった形の Status の変更のときだけ標準出力へ
+reviewed と書く。guard の guard-gh-write.py が、確認を省いてよいかをこの形で尋ねる。
 codex-flow.py と codex_issue.py は、宛先の判定とコマンドの検査を import して使う。
 """
 import importlib.util
@@ -56,7 +55,15 @@ API_ISSUE = re.compile(r".*\brepos/(\S+?)/issues(?:[/?].*)?|/?\$[^/]+(?:/(?:issu
 SUBSTITUTION = re.compile(r"\$\((.*)\)", re.S)
 REMOTE_NAME = re.compile(r"([^/:\\]+/[^/\\]+?)(?:\.git)?/?$")
 ISSUE_MUTATION = re.compile(r"\bmutation\b.*(?:Issue|addComment|Labels)|\bquery=[$@]|--input\b", re.S)
-WORKING_MARK = re.compile(rf"gh issue edit \d+ --repo {re.escape(REPO)} --(?:add|remove)-assignee '@me'")
+BOARD_NUMBER = "1"
+BOARD_ID = "PVT_kwHODMYMZM4BxnFH"
+STATUS_FIELD = "PVTSSF_lAHODMYMZM4BxnFHzhvealk"
+STATUSES = {"Todo": "f75ad846", "In Progress": "47fc9ee4"}
+WORKING_MARK = re.compile(
+    rf"gh project item-add {BOARD_NUMBER} --owner {REPO.split('/')[0]} --url https://github\.com/{re.escape(REPO)}/issues/\d+"
+    r" --format json --jq \.id"
+    rf"|gh project item-edit --id [\w-]+ --project-id {BOARD_ID} --field-id {STATUS_FIELD}"
+    rf" --single-select-option-id (?:{'|'.join(STATUSES.values())})")
 BLOCK = re.compile(r"^<<<\n(.*?)\n>>>[ \t]*$", re.M | re.S)
 
 RULES = (
@@ -316,6 +323,12 @@ def approval_problem(command, transcript_path):
     )
 
 
+def marks_working(data):
+    tool_input = data.get("tool_input") if isinstance(data, dict) else None
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    return isinstance(command, str) and WORKING_MARK.fullmatch(command.strip()) is not None
+
+
 def posting(data):
     """harness のイシューへの投稿なら (コマンド, 作業ディレクトリ)。違えば None。"""
     if not isinstance(data, dict) or data.get("tool_name") not in ("Bash", "PowerShell"):
@@ -332,8 +345,6 @@ def decide(data):
     if found is None:
         return None
     command, cwd = found
-    if WORKING_MARK.fullmatch(command.strip()):
-        return None
     if data["tool_name"] == "PowerShell":
         reason = "投稿は Bash ツールで実行する。"
     else:
@@ -351,7 +362,7 @@ def main():
         return
     reason = decide(data)
     if "--reviewed" in sys.argv:
-        if reason is None and posting(data):
+        if marks_working(data) or (reason is None and posting(data)):
             print("reviewed")
     elif reason:
         print(json.dumps({"hookSpecificOutput": {
@@ -366,7 +377,10 @@ CREATE = (f"gh issue create --repo {REPO} --label bug --title 'flow: 止まら�
 CLOSE = (f"gh issue close 3 --repo {REPO} --reason 'not planned' "
          f"--comment '述べたとおりの動作である\n\n{CLAUDE_CREDIT}'")
 
-MARK = f"gh issue edit 3 --repo {REPO} --add-assignee '@me'"
+MARK = (f"gh project item-edit --id PVTI_a-1 --project-id {BOARD_ID} --field-id {STATUS_FIELD} "
+        f"--single-select-option-id {STATUSES['In Progress']}")
+ON_BOARD = (f"gh project item-add {BOARD_NUMBER} --owner skyflash521 --url https://github.com/{REPO}/issues/3 "
+            "--format json --jq .id")
 
 
 def shell(command, cwd, tool="Bash", transcript_path=None):
@@ -725,10 +739,8 @@ def run_selftest(tmp):
         ("審査した投稿を通す", shell(CREATE, adopter, transcript_path=str(path)), None),
         ("転写を読めない", shell(CREATE, adopter), "転写を読めず"),
         ("PowerShell からの投稿", shell(CREATE, adopter, "PowerShell", str(path)), "Bash ツール"),
-        ("担当者を付ける", shell(MARK, adopter), None),
-        ("担当者を外す", shell(MARK.replace("--add", "--remove"), adopter), None),
-        ("担当者と一緒にラベルを変える", shell(MARK + " --add-label bug", adopter), "--add-assignee は使えない"),
-        ("担当者の付け外しに別の投稿を続ける", shell(MARK + " && " + CLOSE, adopter), "単独"),
+        ("Status を変える", shell(MARK, adopter), None),
+        ("Status の変更に別の投稿を続ける", shell(MARK + " && " + CLOSE, adopter), "単独"),
         ("別のツール", shell(CREATE, adopter, "Write"), None),
         ("辞書でない入力", [], None),
         ("command が文字列でない", {"tool_name": "Bash", "tool_input": {"command": 1}}, None),
@@ -745,7 +757,10 @@ def run_selftest(tmp):
     for label, data, expected in (
         ("審査した投稿かへの答え", shell(CREATE, adopter, transcript_path=str(path)), "reviewed"),
         ("審査していない投稿かへの答え", shell(CREATE, adopter), ""),
-        ("担当者の付け外しかへの答え", shell(MARK, adopter), "reviewed"),
+        ("Status の変更かへの答え", shell(MARK, adopter), "reviewed"),
+        ("ボードへの追加かへの答え", shell(ON_BOARD, adopter), "reviewed"),
+        ("別のボードの Status の変更かへの答え", shell(MARK.replace(BOARD_ID, "PVT_other"), adopter), ""),
+        ("Status の変更に別の書き込みを続けた形かへの答え", shell(MARK + " && gh project delete 1", adopter), ""),
         ("投稿でないコマンドかへの答え", shell("gh issue list", adopter, transcript_path=str(path)), ""),
     ):
         check(label, launched(data, "--reviewed").strip(), expected)

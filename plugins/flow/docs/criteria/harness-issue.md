@@ -104,12 +104,17 @@ harness リポジトリは公開されており、**投稿した内容は、編�
 コマンドだけとする。** 審査の後に宛先・文面・ラベル・クローズの理由のどれか1つでも変えたら、変えた後の
 コマンドで審査を通し直す。
 
-担当者(assignee)は、**そのイシューに対応中の者がいること**を示す。着手するときに付け、手を離すときに外す。
-この付け外しだけは審査を要しない。次の形の単独の1コマンドで行う。
+**対応の状況は、harness のボード(GitHub Projects)の Status で示す。** `In Progress` は、そのイシューに対応中の
+者がいることを表す。着手するときに `In Progress`、閉じずに手を離すときに `Todo` にする。閉じたイシューは
+GitHub が `Done` にする。
+
+Status の変更は審査を要しない。次の形の単独の1コマンドずつで行う。1つ目がイシューを
+ボードに載せて項目のIDを返し(既に載っていればそのIDを返す)、2つ目が `In Progress`、3つ目が `Todo` にする。
 
 ```sh
-gh issue edit 12 --repo skyflash521/harness --add-assignee '@me'
-gh issue edit 12 --repo skyflash521/harness --remove-assignee '@me'
+gh project item-add 1 --owner skyflash521 --url https://github.com/skyflash521/harness/issues/12 --format json --jq .id
+gh project item-edit --id <項目のID> --project-id PVT_kwHODMYMZM4BxnFH --field-id PVTSSF_lAHODMYMZM4BxnFHzhvealk --single-select-option-id 47fc9ee4
+gh project item-edit --id <項目のID> --project-id PVT_kwHODMYMZM4BxnFH --field-id PVTSSF_lAHODMYMZM4BxnFHzhvealk --single-select-option-id f75ad846
 ```
 
 **投稿は `gh issue` の単独の1コマンドで行い、投稿する内容のすべてをそのコマンドに書く。** 宛先は

@@ -150,6 +150,13 @@ pip install ruff rumdl
 `lychee` は pip では入らないため各自で導入する(配布物のバイナリを入れるか、パッケージマネージャを
 使う)。
 
+イシューへの対応には GitHub CLI を使う。対応の状況を示すボード(GitHub Projects)を操作するので、
+`project` 権限を付けてログインする。
+
+```sh
+gh auth login -s project
+```
+
 **Python は 3.9 以上**を要求する。
 
 検査器が採用する規則・外す規則とその理由は [.ruff.toml](.ruff.toml) と

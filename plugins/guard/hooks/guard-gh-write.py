@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Bash と PowerShell の PreToolUse フック。Claude Code 専用で、deny ではなく ask を返す。
 
-flow プラグインの審査ゲートが通す、harness リポジトリのイシューへの投稿には何も返さない。通すかは
-そのゲートが答える。flow が無い・答えが得られないときは ask を返す。
+flow プラグインの審査ゲートが通す、harness リポジトリのイシューへの投稿と、harness のボードの Status の変更には
+何も返さない。通すかはそのゲートが答える。flow が無い・答えが得られないときは ask を返す。
 
 使い方: Bash・PowerShell の PreToolUse フックとして登録する。--selftest で自己テスト。
 """
@@ -202,7 +202,7 @@ def main():
     label = decide(command)
     if label is None:
         sys.exit(0)
-    if label.startswith("gh issue ") and reviewed(review_gate(Path(__file__).resolve().parents[1]), data):
+    if label.startswith(("gh issue ", "gh project ")) and reviewed(review_gate(Path(__file__).resolve().parents[1]), data):
         sys.exit(0)
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",

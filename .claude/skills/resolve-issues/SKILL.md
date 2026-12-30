@@ -19,7 +19,7 @@ description: harness リポジトリの GitHub イシューを解決する。イ
 中では番号の小さい順に扱う。
 
 ```sh
-gh api --paginate 'repos/skyflash521/harness/issues?state=open' --jq '.[] | select(.pull_request | not) | [.number, .title, .labels[].name, "担当: \(.assignees[].login)"]'
+gh issue list --repo skyflash521/harness --state open --limit 1000 --json number,title,labels,projectItems --jq '.[] | [.number, .title, .labels[].name, "Status: \(.projectItems[].status.name)"]'
 gh issue view <番号> --repo skyflash521/harness
 gh issue view <番号> --repo skyflash521/harness --comments
 ```
@@ -28,16 +28,17 @@ gh issue view <番号> --repo skyflash521/harness --comments
 裏取りしたり、複数のイシューの変更をまとめてレビュー・コミットしたりしない。原因が同じものだけは、まとめて
 1件として扱う。
 
-**担当者(assignee)で、他のエージェントと同じイシューに同時に取り組むのを避ける。** 裏取りを始める直前に
-担当者を見直して着手する。どのエージェントも同じアカウントで付けるので、担当者が自分のアカウントでも、
-このセッションで付けた覚えが無ければ他のエージェントのものとみなす。
+**ボードの Status で、他のエージェントと同じイシューに同時に取り組むのを避ける。** 裏取りを始める直前に
+Status を見直して着手する。
 
-- 担当者がいなければ、付けてから始める。
-- 担当者がいれば扱わず、次のイシューへ進む。このセッションで付けたものと、ユーザーが引き継ぎを指示したものは扱う。
-- 手を離すときに外す。閉じた後・情報を尋ねて返答を待つとき・対応を中断するときがこれに当たる。直してから
-  プッシュして閉じるまでは、手番を返すときも付けたままにする。
+- `In Progress` でなければ、`In Progress` にしてから始める。
+- `In Progress` なら扱わず、次のイシューへ進む。このセッションで `In Progress` にしたものと、ユーザーが引き継ぎを
+  指示したものは扱う。
+- 情報を尋ねて返答を待つときと、対応を中断するときは `Todo` に戻す。直してからプッシュして閉じるまでは、
+  手番を返すときも `In Progress` のままにする。
 
-付け外しのコマンドは[規約が定める形](../../../plugins/flow/docs/criteria/harness-issue.md#8-別のエージェントの審査を通してから投稿する)のまま使う。
+Status を変えるコマンドは[規約が定める形](../../../plugins/flow/docs/criteria/harness-issue.md#8-別のエージェントの審査を通してから投稿する)のまま使う。
+`gh` に `project` 権限が無ければ、`gh auth refresh -h github.com -s project` の実行をユーザーに頼む。
 
 ## 手順2: 裏取りする
 
@@ -46,7 +47,7 @@ gh issue view <番号> --repo skyflash521/harness --comments
 1. **述べられた動作が起きるか。** `bug` は再現手順を実行する。`enhancement` は「いまの動作」に挙げられた
    箇所を読む。
 2. **原因はどこか。** イシューが書いた原因も、コードを読んで確かめる。原因が同じ別のイシューがあれば、
-   それにも担当者を付けてまとめて扱う。既に担当者がいれば、自分の分を外して次のイシューへ進む。
+   それも `In Progress` にしてまとめて扱う。既に `In Progress` なら、自分の分を `Todo` に戻して次のイシューへ進む。
 3. **ラベルが条件に合うか。** 合わなければ付け替える。
 
 判定に要る情報が足りなければ、足りないものを尋ねるコメントを投稿し、次のイシューへ進む。既に尋ねていて
@@ -95,7 +96,7 @@ gh issue view <番号> --repo skyflash521/harness --comments
 直さないイシューと重複したイシューは、プッシュを待たずに閉じる。既に直っていたイシューは、直した
 コミットを示し、直したイシューとして閉じる。
 
-**担当者の付け外しを除き、コメント・ラベルの付け替え・クローズのどれも、
+**Status の変更を除き、コメント・ラベルの付け替え・クローズのどれも、
 [審査を通して投稿する](../../../plugins/flow/skills/harness-issue/SKILL.md#手順3-審査を通して投稿する)に
 従って投稿する。**
 
