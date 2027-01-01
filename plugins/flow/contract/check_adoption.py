@@ -562,6 +562,12 @@ def _selftest():
         ok = False
         print(f"FAIL 同梱スキルと区分の期待値が一致しない: {sorted(skills ^ set(expected_tiers))}")
 
+    worker = (HERE.parent / "agents" / "commit-worker.md").read_text(encoding="utf-8")
+    condition = worker.partition("\n#### 条件12:")[2].partition("\n#### ")[0]
+    if f"`{VERIFICATION_DOC}`" not in condition:
+        ok = False
+        print(f"FAIL commit-worker の条件12が、確かめるパス {VERIFICATION_DOC} を書いていない")
+
     if load_json(REQUIRED_SETTINGS) is None:
         ok = False
         print(f"FAIL 同梱の {REQUIRED_SETTINGS.name} を読めない")
