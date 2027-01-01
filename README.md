@@ -150,11 +150,11 @@ pip install ruff rumdl
 `lychee` は pip では入らないため各自で導入する(配布物のバイナリを入れるか、パッケージマネージャを
 使う)。
 
-イシューへの対応には GitHub CLI を使う。対応の状況を示すボード(GitHub Projects)を操作するので、
-`project` 権限を付けてログインする。
+`resolve-issues` スキルを使うには、GitHub CLI に `project` 権限が要る。
 
 ```sh
-gh auth login -s project
+gh auth login -s project                  # 未ログインの場合
+gh auth refresh -h github.com -s project  # ログイン済みの場合
 ```
 
 **Python は 3.9 以上**を要求する。
